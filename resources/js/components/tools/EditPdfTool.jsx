@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eraser,
+  Eye,
   Highlighter,
   Loader2,
   MousePointerClick,
@@ -13,6 +14,8 @@ import {
   Server,
   Trash2,
   Type,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import Dropzone from '../Dropzone';
 import ResultView from '../ResultView';
@@ -33,6 +36,8 @@ const COLORS = [
   { hex: '#15803d', label: 'Verde' },
 ];
 
+const BASE_STAGE_WIDTH = 720;
+
 export default function EditPdfTool({
   tool,
   backendStatus,
@@ -46,12 +51,18 @@ export default function EditPdfTool({
   const [pageIndex, setPageIndex] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  // Modes: 'edit-text' (click existing PDF text) | 'insert' (add new text/highlight) | 'replace' (Find & Replace all)
+  // Modes: 'edit-text' (type directly on PDF) | 'insert' (add new text/highlight) | 'replace' (Find & Replace all)
   const [mode, setMode] = useState('edit-text');
 
   // Edits to existing PDF text keyed by block.id
   const [editsById, setEditsById] = useState({});
   const [selectedBlockId, setSelectedBlockId] = useState(null);
+  const [editingBlockId, setEditingBlockId] = useState(null);
+
+  // Canvas comfort controls
+  const [zoom, setZoom] = useState(1);
+  const [showGuides, setShowGuides] = useState(false);
+  const [frameWidth, setFrameWidth] = useState(BASE_STAGE_WIDTH);
 
   // Find & Replace state
   const [findQuery, setFindQuery] = useState('');
@@ -67,6 +78,8 @@ export default function EditPdfTool({
   const [processing, setProcessing] = useState(false);
   const [result, setResult] = useState(null);
   const frameRef = useRef(null);
+  const inlineInputRef = useRef(null);
+  const pendingCaretRef = useRef(null);
 
   const loadFile = async (pdfFile) => {
     if (!pdfFile) return;
@@ -74,9 +87,10 @@ export default function EditPdfTool({
     setFile(pdfFile);
     setEditsById({});
     setSelectedBlockId(null);
+    setEditingBlockId(null);
     setAnnotations([]);
     try {
-      const parsedPages = await extractEditableTextBlocks(pdfFile, { targetWidth: 580 });
+      const parsedPages = await extractEditableTextBlocks(pdfFile, { targetWidth: 1080 });
       setPages(parsedPages);
       setPageIndex(0);
       const totalBlocks = parsedPages.reduce((s, p) => s + p.blocks.length, 0);
@@ -101,6 +115,34 @@ export default function EditPdfTool({
     }
   }, [initialFile]);
 
+  // Track exact rendered width of the PDF frame for 1:1 inline typography scaling
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const sync = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 100) setFrameWidth(w);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(sync);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [pages, pageIndex, zoom]);
+
+  // Auto-focus inline input right where the user clicked on the PDF
+  useEffect(() => {
+    if (!editingBlockId || !inlineInputRef.current) return;
+    const input = inlineInputRef.current;
+    input.focus();
+    const caret = pendingCaretRef.current;
+    if (typeof caret === 'number') {
+      const clamped = Math.max(0, Math.min(input.value.length, caret));
+      input.setSelectionRange(clamped, clamped);
+      pendingCaretRef.current = null;
+    }
+  }, [editingBlockId]);
+
   const handleLoadSample = async () => {
     setLoading(true);
     try {
@@ -122,29 +164,38 @@ export default function EditPdfTool({
   const selectedBlock = selectedBlockId ? allBlocksMap[selectedBlockId] : null;
   const selectedEdit = selectedBlock ? editsById[selectedBlock.id] || selectedBlock : null;
 
-  const updateSelectedEdit = (patch) => {
-    if (!selectedBlock) return;
+  const updateBlockEdit = (block, patch) => {
+    if (!block) return;
     setEditsById((prev) => {
-      const base = prev[selectedBlock.id] || {
-        ...selectedBlock,
-        newFontSize: selectedBlock.fontSize,
+      const base = prev[block.id] || {
+        ...block,
+        newFontSize: block.fontSize,
       };
       const updated = { ...base, ...patch };
       // If reverted exactly back to original, remove from dirty map
       if (
         !updated.deleted &&
-        updated.text === selectedBlock.originalText &&
-        updated.colorHex === (selectedBlock.originalColorHex || '#000000') &&
-        Math.abs((updated.newFontSize ?? selectedBlock.fontSize) - selectedBlock.fontSize) < 0.05 &&
-        Boolean(updated.isBold) === Boolean(selectedBlock.isBold) &&
-        Boolean(updated.isItalic) === Boolean(selectedBlock.isItalic)
+        updated.text === block.originalText &&
+        updated.colorHex === (block.originalColorHex || '#000000') &&
+        Math.abs((updated.newFontSize ?? block.fontSize) - block.fontSize) < 0.05 &&
+        Boolean(updated.isBold) === Boolean(block.isBold) &&
+        Boolean(updated.isItalic) === Boolean(block.isItalic)
       ) {
         const copy = { ...prev };
-        delete copy[selectedBlock.id];
+        delete copy[block.id];
         return copy;
       }
-      return { ...prev, [selectedBlock.id]: updated };
+      return { ...prev, [block.id]: updated };
     });
+  };
+
+  const updateSelectedEdit = (patch) => updateBlockEdit(selectedBlock, patch);
+
+  const startInlineEdit = (block, caretPos = null) => {
+    setMode('edit-text');
+    setSelectedBlockId(block.id);
+    pendingCaretRef.current = caretPos;
+    setEditingBlockId(block.id);
   };
 
   const handleFindAndReplaceAll = () => {
@@ -313,6 +364,39 @@ export default function EditPdfTool({
             {file && <span className="mono-chip">{formatBytes(file.size)}</span>}
           </div>
           <div className="canvas-toolbar-btns">
+            {mode === 'edit-text' && currentPage && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  title="Alejar"
+                  disabled={zoom <= 0.85}
+                  onClick={() => setZoom((z) => Math.max(0.85, Math.round((z - 0.15) * 100) / 100))}
+                >
+                  <ZoomOut size={14} />
+                </button>
+                <span className="mono-chip" style={{ minWidth: 46, textAlign: 'center' }}>
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  title="Acercar"
+                  disabled={zoom >= 1.6}
+                  onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
+                >
+                  <ZoomIn size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showGuides ? 'btn-primary' : 'btn-secondary'}`}
+                  title="Mostrar u ocultar recuadros guía de textos detectados"
+                  onClick={() => setShowGuides((v) => !v)}
+                >
+                  <Eye size={14} /> Guías
+                </button>
+              </>
+            )}
             {mode === 'insert' && (
               <button
                 type="button"
@@ -330,6 +414,7 @@ export default function EditPdfTool({
                   setEditsById({});
                   setAnnotations([]);
                   setSelectedBlockId(null);
+                  setEditingBlockId(null);
                 }}
               >
                 <RotateCcw size={14} /> Deshacer todo
@@ -341,6 +426,8 @@ export default function EditPdfTool({
               onClick={() => {
                 setFile(null);
                 setPages([]);
+                setEditingBlockId(null);
+                setSelectedBlockId(null);
               }}
             >
               Cambiar archivo
@@ -355,125 +442,192 @@ export default function EditPdfTool({
           </div>
         ) : (
           <div className="wm-preview-stage">
-            <div
-              ref={frameRef}
-              id="edit-page-preview"
-              className="sig-page-frame"
-              style={{ maxWidth: 580, cursor: mode === 'insert' ? 'crosshair' : 'default' }}
-              onClick={handlePageClick}
-            >
-              <img src={currentPage.thumbnail} alt={`Página ${currentPageNum}`} />
+            <div className="pdf-editor-scroll">
+              <div
+                ref={frameRef}
+                id="edit-page-preview"
+                className="pdf-editor-frame"
+                style={{
+                  width: `${Math.round(BASE_STAGE_WIDTH * zoom)}px`,
+                  maxWidth: zoom <= 1 ? '100%' : 'none',
+                  cursor: mode === 'insert' ? 'crosshair' : 'default',
+                }}
+                onClick={(e) => {
+                  if (mode === 'insert') {
+                    handlePageClick(e);
+                  } else {
+                    setEditingBlockId(null);
+                  }
+                }}
+              >
+                <img src={currentPage.thumbnail} alt={`Página ${currentPageNum}`} />
 
-              {/* Clickable existing PDF text overlays */}
-              {currentPage.blocks.map((block, bIdx) => {
-                const edited = editsById[block.id];
-                const isSelected = selectedBlockId === block.id;
-                const isModified = Boolean(edited);
+                {/* Direct-on-PDF inline editable text layer */}
+                {currentPage.blocks.map((block, bIdx) => {
+                  const edited = editsById[block.id];
+                  const isEditing = editingBlockId === block.id && mode === 'edit-text';
+                  const isModified = Boolean(edited);
+                  const currentValue = edited ? (edited.deleted ? '' : edited.text) : block.originalText;
+                  const fontScale = frameWidth / currentPage.width;
+                  const activeFontSizePx = Math.max(
+                    6,
+                    (edited?.newFontSize ?? block.fontSize) * fontScale
+                  );
+                  const cssFontFamily =
+                    block.fontFamily === 'serif'
+                      ? '"Times New Roman", Times, serif'
+                      : block.fontFamily === 'mono'
+                        ? '"Courier New", Courier, monospace'
+                        : 'Arial, Helvetica, sans-serif';
 
-                return (
-                  <button
-                    key={block.id}
-                    id={`pdf-text-block-${bIdx}`}
-                    type="button"
-                    title={
-                      mode === 'edit-text'
-                        ? `Haz clic para editar: «${block.originalText}»`
-                        : block.originalText
-                    }
-                    onClick={(e) => {
-                      if (mode === 'insert') return;
-                      e.stopPropagation();
-                      setMode('edit-text');
-                      setSelectedBlockId(block.id);
-                    }}
-                    style={{
-                      position: 'absolute',
-                      left: `${block.left * 100}%`,
-                      top: `${block.top * 100}%`,
-                      minWidth: `${block.width * 100}%`,
-                      height: `${Math.max(block.height * 100, 2.2)}%`,
-                      padding: '0 2px',
-                      margin: 0,
-                      border: isSelected
-                        ? '2px solid #2563eb'
-                        : isModified
-                          ? '1.5px dashed #15803d'
-                          : mode === 'edit-text'
-                            ? '1px dashed rgba(37, 99, 235, 0.35)'
-                            : 'none',
-                      borderRadius: 3,
-                      background: isModified
-                        ? block.bgColor?.hex || '#ffffff'
-                        : isSelected
-                          ? 'rgba(37, 99, 235, 0.12)'
-                          : 'transparent',
-                      color: isModified ? edited.colorHex || '#000000' : 'transparent',
-                      fontSize: `${Math.max(8, ((edited?.newFontSize || block.fontSize) * 580) / currentPage.width)}px`,
-                      fontWeight: (edited?.isBold ?? block.isBold) ? 700 : 400,
-                      fontStyle: (edited?.isItalic ?? block.isItalic) ? 'italic' : 'normal',
-                      fontFamily:
-                        block.fontFamily === 'serif'
-                          ? '"Times New Roman", Times, serif'
-                          : block.fontFamily === 'mono'
-                            ? '"Courier New", Courier, monospace'
-                            : 'Arial, Helvetica, sans-serif',
-                      lineHeight: 1,
-                      textAlign: 'left',
-                      display: 'flex',
-                      alignItems: 'center',
-                      whiteSpace: 'nowrap',
-                      cursor: mode === 'insert' ? 'crosshair' : 'text',
-                      pointerEvents: mode === 'insert' ? 'none' : 'auto',
-                      zIndex: isSelected ? 5 : isModified ? 3 : 2,
-                    }}
-                  >
-                    {isModified ? (edited.deleted ? '' : edited.text) : ''}
-                  </button>
-                );
-              })}
+                  if (isEditing) {
+                    const charWidthRatio = Math.max(
+                      1,
+                      (currentValue.length + 2) / Math.max(1, block.originalText.length)
+                    );
+                    const maxAllowedWidthPct =
+                      block.maxRightVp != null
+                        ? Math.max(block.width * 100, ((block.maxRightVp - block.vpX) / currentPage.width) * 100)
+                        : (1 - block.left) * 100;
+                    const inputWidthPct = Math.min(
+                      Math.max(block.width * 100 * charWidthRatio, block.width * 100 + 2),
+                      Math.max(block.width * 100 + 4, Math.min((1 - block.left) * 100, maxAllowedWidthPct + 6))
+                    );
 
-              {/* Custom inserted annotations */}
-              {pageAnns.map((ann) =>
-                ann.type === 'text' ? (
-                  <span
-                    key={ann.id}
-                    style={{
-                      position: 'absolute',
-                      left: `${ann.x * 100}%`,
-                      top: `${ann.y * 100}%`,
-                      color: ann.colorHex,
-                      fontSize: `${Math.max(11, Math.round(ann.fontSize * 0.9))}px`,
-                      fontWeight: 700,
-                      whiteSpace: 'nowrap',
-                      pointerEvents: 'none',
-                      zIndex: 6,
-                    }}
-                  >
-                    {ann.text}
-                  </span>
-                ) : (
-                  <div
-                    key={ann.id}
-                    style={{
-                      position: 'absolute',
-                      left: `${ann.x * 100}%`,
-                      top: `${ann.y * 100}%`,
-                      width: `${ann.w * 100}%`,
-                      height: `${ann.h * 100}%`,
-                      background: ann.type === 'whiteout' ? '#ffffff' : ann.colorHex,
-                      opacity: ann.type === 'highlight' ? 0.34 : 1,
-                      border: ann.type === 'whiteout' ? '1px dashed #cbd5e1' : 'none',
-                      pointerEvents: 'none',
-                      zIndex: 6,
-                    }}
-                  />
-                )
-              )}
+                    return (
+                      <input
+                        key={block.id}
+                        ref={inlineInputRef}
+                        id={`pdf-text-input-${bIdx}`}
+                        type="text"
+                        className="pdf-inline-input"
+                        value={currentValue}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateBlockEdit(block, {
+                            text: e.target.value,
+                            deleted: e.target.value.trim() === '',
+                          })
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingBlockId(null);
+                          } else if (e.key === 'Enter' || e.key === 'Tab') {
+                            e.preventDefault();
+                            const step = e.shiftKey ? -1 : 1;
+                            const nextBlock = currentPage.blocks[bIdx + step];
+                            if (nextBlock) {
+                              startInlineEdit(nextBlock, 0);
+                            } else {
+                              setEditingBlockId(null);
+                            }
+                          }
+                        }}
+                        style={{
+                          left: `${block.left * 100}%`,
+                          top: `${block.top * 100}%`,
+                          width: `${inputWidthPct}%`,
+                          height: `${Math.max(block.height * 100, 1.15)}%`,
+                          background: block.bgColor?.hex || '#ffffff',
+                          color: edited?.colorHex || block.colorHex || '#000000',
+                          fontSize: `${activeFontSizePx}px`,
+                          fontWeight: (edited?.isBold ?? block.isBold) ? 700 : 400,
+                          fontStyle: (edited?.isItalic ?? block.isItalic) ? 'italic' : 'normal',
+                          fontFamily: cssFontFamily,
+                          lineHeight: 1,
+                        }}
+                      />
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={block.id}
+                      id={`pdf-text-block-${bIdx}`}
+                      role="button"
+                      tabIndex={mode === 'insert' ? -1 : 0}
+                      title={
+                        mode === 'edit-text'
+                          ? `Clic para editar directamente: «${currentValue}»`
+                          : currentValue
+                      }
+                      onClick={(e) => {
+                        if (mode === 'insert') return;
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 1;
+                        const estCaret = Math.round(
+                          Math.max(0, Math.min(1, relX)) * currentValue.length
+                        );
+                        startInlineEdit(block, estCaret);
+                      }}
+                      className={`pdf-inline-block${showGuides && mode === 'edit-text' ? ' show-guides' : ''}${isModified ? ' is-modified' : ''}`}
+                      style={{
+                        left: `${block.left * 100}%`,
+                        top: `${block.top * 100}%`,
+                        width: `${block.width * 100}%`,
+                        height: `${block.height * 100}%`,
+                        background: isModified ? block.bgColor?.hex || '#ffffff' : 'transparent',
+                        color: isModified ? edited.colorHex || '#000000' : 'transparent',
+                        fontSize: `${activeFontSizePx}px`,
+                        fontWeight: (edited?.isBold ?? block.isBold) ? 700 : 400,
+                        fontStyle: (edited?.isItalic ?? block.isItalic) ? 'italic' : 'normal',
+                        fontFamily: cssFontFamily,
+                        lineHeight: 1,
+                        pointerEvents: mode === 'insert' ? 'none' : 'auto',
+                        overflow: isModified ? 'visible' : 'hidden',
+                        zIndex: isModified ? 5 : 2,
+                      }}
+                    >
+                      {isModified ? (edited.deleted ? '' : edited.text) : ''}
+                    </div>
+                  );
+                })}
+
+                {/* Custom inserted annotations */}
+                {pageAnns.map((ann) =>
+                  ann.type === 'text' ? (
+                    <span
+                      key={ann.id}
+                      style={{
+                        position: 'absolute',
+                        left: `${ann.x * 100}%`,
+                        top: `${ann.y * 100}%`,
+                        color: ann.colorHex,
+                        fontSize: `${Math.max(10, ann.fontSize * (frameWidth / currentPage.width))}px`,
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap',
+                        pointerEvents: 'none',
+                        zIndex: 12,
+                      }}
+                    >
+                      {ann.text}
+                    </span>
+                  ) : (
+                    <div
+                      key={ann.id}
+                      style={{
+                        position: 'absolute',
+                        left: `${ann.x * 100}%`,
+                        top: `${ann.y * 100}%`,
+                        width: `${ann.w * 100}%`,
+                        height: `${ann.h * 100}%`,
+                        background: ann.type === 'whiteout' ? '#ffffff' : ann.colorHex,
+                        opacity: ann.type === 'highlight' ? 0.34 : 1,
+                        border: ann.type === 'whiteout' ? '1px dashed #cbd5e1' : 'none',
+                        pointerEvents: 'none',
+                        zIndex: 12,
+                      }}
+                    />
+                  )
+                )}
+              </div>
             </div>
 
             <span className="field-helper">
               {mode === 'edit-text'
-                ? 'Haz clic sobre cualquier línea resaltada del PDF para modificar o borrar su texto directamente.'
+                ? 'Haz clic sobre cualquier palabra del documento para escribir directamente encima (Enter/Tab pasa al siguiente bloque · Esc termina).'
                 : mode === 'insert'
                   ? 'Haz clic en cualquier zona del documento para añadir nuevo texto, resaltado o corrector blanco.'
                   : 'Usa Buscar y Reemplazar a la derecha para cambiar palabras en todo el documento de una vez.'}
@@ -488,6 +642,7 @@ export default function EditPdfTool({
                   onClick={() => {
                     setPageIndex((i) => Math.max(0, i - 1));
                     setSelectedBlockId(null);
+                    setEditingBlockId(null);
                   }}
                 >
                   <ChevronLeft size={15} /> Anterior
@@ -502,6 +657,7 @@ export default function EditPdfTool({
                   onClick={() => {
                     setPageIndex((i) => Math.min(pages.length - 1, i + 1));
                     setSelectedBlockId(null);
+                    setEditingBlockId(null);
                   }}
                 >
                   Siguiente <ChevronRight size={15} />
@@ -657,11 +813,12 @@ export default function EditPdfTool({
                 <div className="info-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--ink-primary)' }}>
                     <MousePointerClick size={15} />
-                    Haz clic sobre cualquier texto
+                    Edita directo sobre el PDF
                   </div>
                   <span>
-                    Selecciona una línea en el documento de la izquierda para cambiar palabras,
-                    fechas, montos o eliminarla por completo.
+                    Haz clic en cualquier palabra del documento para escribir directamente encima,
+                    como en Word o Acrobat. Usa <strong>Enter / Tab</strong> para pasar al siguiente
+                    bloque y <strong>Esc</strong> para terminar.
                   </span>
                 </div>
               )}
