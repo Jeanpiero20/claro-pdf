@@ -61,7 +61,7 @@ const TOOL_CONFIG = {
     run: repairPdfServer,
   },
   'extraer-imagenes': {
-    engineKey: 'excel',
+    engineKey: 'pymupdf',
     engineTitle: 'Motor: PyMuPDF Extractor Nativo (Nitro)',
     engineDesc:
       'Extrae todas las fotografías, gráficos y logos incrustados dentro del PDF a su resolución original sin recortarlos.',

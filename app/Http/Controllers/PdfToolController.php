@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -17,36 +19,22 @@ class PdfToolController extends Controller
 
     /**
      * Report server health and which native Pro engines are installed on this machine.
+     * Cached for 5 minutes (pass ?refresh=1 to force re-probing binaries).
      */
-    public function health(): JsonResponse
+    public function health(Request $request): JsonResponse
     {
-        $python = $this->findBinary('python');
-        $pyCaps = $python ? $this->probePythonCapabilities($python) : [
-            'pdf2docx' => false,
-            'pptx' => false,
-            'excel' => false,
-            'markdown' => false,
-            'ocr' => false,
-            'pymupdf' => false,
-        ];
+        $cacheKey = 'claropdf.health.engines';
+        if ($request->boolean('refresh')) {
+            Cache::forget($cacheKey);
+        }
 
-        $hasTesseract = (bool) $this->findBinary('tesseract');
+        $engines = Cache::remember($cacheKey, now()->addMinutes(5), fn () => $this->detectEngines());
 
         return response()->json([
             'status' => 'ok',
             'runtime' => 'laravel-php',
             'maxUploadMb' => config('claropdf.max_upload_mb', 50),
-            'engines' => [
-                'ghostscript' => (bool) $this->findBinary('gs'),
-                'libreoffice' => (bool) $this->findBinary('soffice'),
-                'qpdf' => (bool) $this->findBinary('qpdf'),
-                'pdf2docx' => $pyCaps['pdf2docx'],
-                'pptx' => $pyCaps['pptx'],
-                'excel' => $pyCaps['excel'],
-                'markdown' => $pyCaps['markdown'],
-                'ocr' => $hasTesseract && $pyCaps['ocr'],
-                'pymupdf' => (bool) ($pyCaps['pymupdf'] ?? false),
-            ],
+            'engines' => $engines,
         ]);
     }
 
@@ -60,7 +48,7 @@ class PdfToolController extends Controller
             return $this->error('Ghostscript no está instalado en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $level = $request->input('level', 'recommended');
 
@@ -117,7 +105,10 @@ class PdfToolController extends Controller
             return $this->error('LibreOffice no está instalado en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $request->validate(
+            ['file' => 'required|file|max:'.$this->maxUploadKb()],
+            ['file.max' => 'El archivo supera el límite máximo permitido ('.config('claropdf.max_upload_mb', 50).' MB).']
+        );
         $upload = $request->file('file');
         $ext = strtolower($upload->getClientOriginalExtension());
         if (! in_array($ext, self::ALLOWED_OFFICE_EXTS, true)) {
@@ -159,6 +150,7 @@ class PdfToolController extends Controller
 
     /**
      * Convert raw HTML code or uploaded .html file to PDF via LibreOffice Headless.
+     * Sanitizes dangerous tags and local/loopback URI schemes before rendering.
      */
     public function htmlToPdf(Request $request): BinaryFileResponse|JsonResponse
     {
@@ -176,16 +168,24 @@ class PdfToolController extends Controller
         $inPath = $tmpDir.DIRECTORY_SEPARATOR."{$stem}.html";
 
         if ($request->hasFile('file')) {
+            $request->validate(
+                ['file' => 'required|file|mimes:html,htm,txt|max:5120'],
+                ['file.max' => 'El archivo HTML no puede superar los 5 MB.']
+            );
             $upload = $request->file('file');
             $stem = $this->sanitizeStem($upload->getClientOriginalName());
             $inPath = $tmpDir.DIRECTORY_SEPARATOR."{$stem}.html";
-            $upload->move($tmpDir, "{$stem}.html");
+            $rawHtml = (string) file_get_contents($upload->getRealPath());
+            file_put_contents($inPath, $this->sanitizeHtmlForPdf($rawHtml));
         } else {
             $html = (string) $request->input('html_content', '');
             if (trim($html) === '') {
                 return $this->error('Sube un archivo .html o escribe código HTML.', 400);
             }
-            file_put_contents($inPath, $html);
+            if (strlen($html) > 2 * 1024 * 1024) {
+                return $this->error('El contenido HTML supera el límite de 2 MB.', 413);
+            }
+            file_put_contents($inPath, $this->sanitizeHtmlForPdf($html));
         }
 
         $profileUrl = 'file:///'.ltrim(str_replace('\\', '/', $profileDir), '/');
@@ -223,7 +223,7 @@ class PdfToolController extends Controller
             return $this->error('qpdf no está instalado en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file', 'password' => 'required|string|min:3']);
+        $this->validatePdfUpload($request, ['password' => 'required|string|min:3']);
         $upload = $request->file('file');
         $password = trim((string) $request->input('password'));
         $allowPrint = filter_var($request->input('allow_print', true), FILTER_VALIDATE_BOOLEAN);
@@ -266,7 +266,7 @@ class PdfToolController extends Controller
             return $this->error('qpdf no está instalado en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $password = (string) $request->input('password', '');
 
@@ -307,7 +307,7 @@ class PdfToolController extends Controller
             return $this->error('Ghostscript no está instalado en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $tmpDir = $this->makeTempDir('pdfa');
         $stem = $this->sanitizeStem($upload->getClientOriginalName());
@@ -348,7 +348,7 @@ class PdfToolController extends Controller
             return $this->error('No hay motores de reparación instalados (qpdf/Ghostscript).', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $tmpDir = $this->makeTempDir('rep');
         $stem = $this->sanitizeStem($upload->getClientOriginalName());
@@ -386,7 +386,7 @@ class PdfToolController extends Controller
             return $this->error('Ghostscript no está instalado en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $tmpDir = $this->makeTempDir('gray');
         $stem = $this->sanitizeStem($upload->getClientOriginalName());
@@ -424,7 +424,7 @@ class PdfToolController extends Controller
             return $this->error('Tesseract OCR y ocrmypdf no están instalados en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $lang = in_array($request->input('language'), ['spa', 'eng', 'spa+eng'], true)
             ? $request->input('language')
@@ -446,9 +446,11 @@ class PdfToolController extends Controller
         $cmd[] = $inPath;
         $cmd[] = $outPath;
 
-        $result = Process::timeout(180)->run($cmd);
+        $result = Process::timeout(180)->env($this->subprocessEnv())->run($cmd);
         if (! $result->successful() || ! file_exists($outPath)) {
-            return $this->error('No se pudo completar el OCR del PDF.', 500);
+            Log::warning('ClaroPDF OCR failed', ['stderr' => trim($result->errorOutput())]);
+
+            return $this->error('No se pudo completar el OCR del PDF. Verifica que el archivo no esté cifrado y que el idioma de Tesseract esté instalado.', 500);
         }
 
         return $this->downloadFile($outPath, "{$stem}-ocr.pdf", 'application/pdf');
@@ -490,7 +492,7 @@ class PdfToolController extends Controller
             return $this->error('Python + PyMuPDF/OpenPyXL no están instalados en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $useOcr = (string) $request->input('use_ocr', 'auto');
         $lang = (string) $request->input('language', 'spa');
@@ -501,7 +503,7 @@ class PdfToolController extends Controller
         $outPath = $tmpDir.DIRECTORY_SEPARATOR."{$stem}.xlsx";
         $upload->move($tmpDir, 'input.pdf');
 
-        $result = Process::timeout(180)->run([
+        $result = Process::timeout(180)->env($this->subprocessEnv())->run([
             $python,
             base_path('scripts/pdf_worker.py'),
             'pdf-to-excel',
@@ -512,7 +514,9 @@ class PdfToolController extends Controller
         ]);
 
         if (! $result->successful() || ! file_exists($outPath)) {
-            return $this->error('No se pudo convertir el PDF a Excel: '.trim($result->errorOutput()), 500);
+            Log::warning('ClaroPDF pdf-to-excel failed', ['stderr' => trim($result->errorOutput())]);
+
+            return $this->error('No se pudo convertir el PDF a Excel. Verifica que el archivo no esté dañado o cifrado.', 500);
         }
 
         $meta = json_decode(trim($result->output()), true) ?: [];
@@ -538,14 +542,14 @@ class PdfToolController extends Controller
             return $this->error('Python + pymupdf4llm no están instalados en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $tmpDir = $this->makeTempDir('md');
         $stem = $this->sanitizeStem($upload->getClientOriginalName());
         $inPath = $tmpDir.DIRECTORY_SEPARATOR.'input.pdf';
         $upload->move($tmpDir, 'input.pdf');
 
-        $result = Process::timeout(90)->run([
+        $result = Process::timeout(90)->env($this->subprocessEnv())->run([
             $python,
             base_path('scripts/pdf_worker.py'),
             'pdf-to-markdown',
@@ -572,7 +576,7 @@ class PdfToolController extends Controller
             return $this->error('Python + PyMuPDF no están instalados en este servidor.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $tmpDir = $this->makeTempDir('ximg');
         $stem = $this->sanitizeStem($upload->getClientOriginalName());
@@ -580,7 +584,7 @@ class PdfToolController extends Controller
         $outPath = $tmpDir.DIRECTORY_SEPARATOR."{$stem}-imagenes-extraidas.zip";
         $upload->move($tmpDir, 'input.pdf');
 
-        $result = Process::timeout(90)->run([
+        $result = Process::timeout(90)->env($this->subprocessEnv())->run([
             $python,
             base_path('scripts/pdf_worker.py'),
             'extract-images',
@@ -612,10 +616,7 @@ class PdfToolController extends Controller
             return $this->error('Python + PyMuPDF no están instalados en este servidor.', 503);
         }
 
-        $request->validate([
-            'file' => 'required|file',
-            'payload' => 'required|string',
-        ]);
+        $this->validatePdfUpload($request, ['payload' => 'required|string|max:2000000']);
 
         $decoded = json_decode((string) $request->input('payload'), true);
         if (! is_array($decoded)) {
@@ -632,7 +633,7 @@ class PdfToolController extends Controller
         $upload->move($tmpDir, 'input.pdf');
         file_put_contents($payloadPath, json_encode($decoded, JSON_UNESCAPED_UNICODE));
 
-        $result = Process::timeout(120)->run([
+        $result = Process::timeout(120)->env($this->subprocessEnv())->run([
             $python,
             base_path('scripts/pdf_worker.py'),
             'edit-pdf',
@@ -642,6 +643,8 @@ class PdfToolController extends Controller
         ]);
 
         if (! $result->successful() || ! file_exists($outPath)) {
+            Log::warning('ClaroPDF edit-pdf failed', ['stderr' => trim($result->errorOutput())]);
+
             return $this->error('No se pudieron aplicar las ediciones nativas al PDF.', 500);
         }
 
@@ -699,7 +702,7 @@ class PdfToolController extends Controller
             return $this->error('Python y las librerías de scripts/requirements.txt no están instaladas.', 503);
         }
 
-        $request->validate(['file' => 'required|file']);
+        $this->validatePdfUpload($request);
         $upload = $request->file('file');
         $tmpDir = $this->makeTempDir($outExt);
         $stem = $this->sanitizeStem($upload->getClientOriginalName());
@@ -707,7 +710,7 @@ class PdfToolController extends Controller
         $outPath = $tmpDir.DIRECTORY_SEPARATOR."{$stem}.{$outExt}";
         $upload->move($tmpDir, 'input.pdf');
 
-        $result = Process::timeout(150)->run([
+        $result = Process::timeout(150)->env($this->subprocessEnv())->run([
             $python,
             base_path('scripts/pdf_worker.py'),
             $command,
@@ -716,7 +719,9 @@ class PdfToolController extends Controller
         ]);
 
         if (! $result->successful() || ! file_exists($outPath)) {
-            return $this->error('Error al convertir el documento: '.trim($result->errorOutput()), 500);
+            Log::warning("ClaroPDF {$command} failed", ['stderr' => trim($result->errorOutput())]);
+
+            return $this->error('No se pudo convertir el documento PDF. Verifica que no esté dañado o protegido.', 500);
         }
 
         return $this->downloadFile($outPath, "{$stem}.{$outExt}", $mime);
@@ -732,7 +737,7 @@ class PdfToolController extends Controller
         $tmpDir = $this->makeTempDir('sample');
         $outPath = $tmpDir.DIRECTORY_SEPARATOR.$filename;
 
-        $result = Process::timeout(30)->run([
+        $result = Process::timeout(30)->env($this->subprocessEnv())->run([
             $python,
             base_path('scripts/pdf_worker.py'),
             $command,
@@ -744,6 +749,115 @@ class PdfToolController extends Controller
         }
 
         return $this->downloadFile($outPath, $filename, $mime);
+    }
+
+    private function detectEngines(): array
+    {
+        $python = $this->findBinary('python');
+        $pyCaps = $python ? $this->probePythonCapabilities($python) : [
+            'pdf2docx' => false,
+            'pptx' => false,
+            'excel' => false,
+            'markdown' => false,
+            'ocr' => false,
+            'pymupdf' => false,
+        ];
+
+        $hasTesseract = (bool) $this->findBinary('tesseract');
+
+        return [
+            'ghostscript' => (bool) $this->findBinary('gs'),
+            'libreoffice' => (bool) $this->findBinary('soffice'),
+            'qpdf' => (bool) $this->findBinary('qpdf'),
+            'pdf2docx' => (bool) ($pyCaps['pdf2docx'] ?? false),
+            'pptx' => (bool) ($pyCaps['pptx'] ?? false),
+            'excel' => (bool) ($pyCaps['excel'] ?? false),
+            'markdown' => (bool) ($pyCaps['markdown'] ?? false),
+            'ocr' => $hasTesseract && ! empty($pyCaps['ocr']),
+            'pymupdf' => (bool) ($pyCaps['pymupdf'] ?? false),
+        ];
+    }
+
+    private function maxUploadKb(): int
+    {
+        return max(1, (int) config('claropdf.max_upload_mb', 50)) * 1024;
+    }
+
+    private function validatePdfUpload(Request $request, array $extraRules = []): void
+    {
+        $maxMb = (int) config('claropdf.max_upload_mb', 50);
+        $request->validate(
+            array_merge([
+                'file' => 'required|file|mimes:pdf|max:'.$this->maxUploadKb(),
+            ], $extraRules),
+            [
+                'file.required' => 'Debes seleccionar un archivo PDF.',
+                'file.mimes' => 'El archivo debe tener formato PDF válido (.pdf).',
+                'file.max' => "El archivo supera el límite máximo permitido ({$maxMb} MB).",
+            ]
+        );
+    }
+
+    /**
+     * Strip dangerous executable tags and local/loopback SSRF URI schemes before
+     * handing user HTML to LibreOffice Headless.
+     */
+    private function sanitizeHtmlForPdf(string $html): string
+    {
+        $clean = preg_replace(
+            '#<(script|iframe|object|embed|applet|frame|frameset)\b[^>]*>.*?</\1>#is',
+            '',
+            $html
+        ) ?? $html;
+        $clean = preg_replace('#<(iframe|object|embed|applet|base)\b[^>]*/?>#is', '', $clean) ?? $clean;
+        $clean = preg_replace('#<meta\b[^>]*http-equiv\s*=\s*["\']?refresh[^>]*>#is', '', $clean) ?? $clean;
+
+        // Neutralize file://, php://, ftp://, javascript: and loopback/metadata SSRF references
+        $clean = preg_replace(
+            '#\b(src|href|action|data)\s*=\s*(["\'])\s*(?:file|php|ftp|gopher|jar|javascript|vbscript):[^"\']*\2#i',
+            '$1=$2#$2',
+            $clean
+        ) ?? $clean;
+        $clean = preg_replace(
+            '#\b(src|href|action)\s*=\s*(["\'])\s*https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|169\.254\.169\.254)[^"\']*\2#i',
+            '$1=$2#$2',
+            $clean
+        ) ?? $clean;
+        $clean = preg_replace(
+            '#url\(\s*["\']?\s*(?:file|php|ftp|javascript):[^)]*\)#i',
+            'none',
+            $clean
+        ) ?? $clean;
+
+        return $clean;
+    }
+
+    /**
+     * Build subprocess environment with binary directories prepended to PATH so
+     * tools like ocrmypdf reliably locate gswin64c/tesseract on Windows even when
+     * configured only via .env (CLAROPDF_*_BIN).
+     */
+    private function subprocessEnv(): array
+    {
+        $extraDirs = [];
+        foreach (['gs', 'tesseract', 'qpdf', 'soffice'] as $key) {
+            $bin = $this->findBinary($key);
+            if ($bin && (str_contains($bin, '/') || str_contains($bin, '\\'))) {
+                $dir = dirname($bin);
+                if (is_dir($dir)) {
+                    $extraDirs[] = $dir;
+                }
+            }
+        }
+
+        $currentPath = getenv('PATH') ?: '';
+        if (empty($extraDirs)) {
+            return [];
+        }
+
+        $merged = implode(PATH_SEPARATOR, array_unique(array_filter(array_merge($extraDirs, [$currentPath]))));
+
+        return ['PATH' => $merged];
     }
 
     private function makeTempDir(string $prefix): string

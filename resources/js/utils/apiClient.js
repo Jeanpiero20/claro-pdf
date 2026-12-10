@@ -1,11 +1,26 @@
 import { formatBytes, stripExtension } from './pdfEngine';
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const API_BASE = (
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== 'undefined' && window.__CLAROPDF_BASE_URL__) ||
+  ''
+).replace(/\/$/, '');
 
 async function parseError(response, fallback) {
+  if (response.status === 413) {
+    return 'El archivo supera el límite máximo permitido por el servidor.';
+  }
+  if (response.status === 429) {
+    return 'Demasiadas solicitudes seguidas. Espera unos segundos e inténtalo de nuevo.';
+  }
   try {
     const data = await response.json();
     if (data?.detail) return data.detail;
+    if (data?.errors && typeof data.errors === 'object') {
+      const firstList = Object.values(data.errors)[0];
+      if (Array.isArray(firstList) && firstList[0]) return firstList[0];
+    }
+    if (data?.message) return data.message;
   } catch {
     // ignore JSON parse errors
   }
