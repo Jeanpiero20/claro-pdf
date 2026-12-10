@@ -1782,10 +1782,10 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
     const ph = Math.max(1, Math.round(height * ch));
 
     const pts = [
-      [Math.max(0, px - 3), Math.max(0, py - 3)],
-      [Math.min(cw - 1, px + pw + 3), Math.max(0, py - 3)],
-      [Math.max(0, px - 3), Math.min(ch - 1, py + ph + 3)],
-      [Math.min(cw - 1, px + pw + 3), Math.min(ch - 1, py + ph + 3)],
+      [Math.max(0, px - 2), Math.max(0, py - 2)],
+      [Math.min(cw - 1, px + pw + 2), Math.max(0, py - 2)],
+      [Math.max(0, px - 2), Math.min(ch - 1, py + ph + 2)],
+      [Math.min(cw - 1, px + pw + 2), Math.min(ch - 1, py + ph + 2)],
     ];
 
     let best = [255, 255, 255];
@@ -1801,6 +1801,83 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
     const [r, g, b] = best;
     const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
     return { r: r / 255, g: g / 255, b: b / 255, hex };
+  };
+
+  const sampleInkColor = (ctx, cw, ch, left, top, width, height, bg) => {
+    const px = Math.max(0, Math.min(cw - 1, Math.round(left * cw)));
+    const py = Math.max(0, Math.min(ch - 1, Math.round(top * ch)));
+    const pw = Math.max(1, Math.min(cw - px, Math.round(width * cw)));
+    const ph = Math.max(1, Math.min(ch - py, Math.round(height * ch)));
+
+    const bgR = Math.round((bg?.r ?? 1) * 255);
+    const bgG = Math.round((bg?.g ?? 1) * 255);
+    const bgB = Math.round((bg?.b ?? 1) * 255);
+
+    try {
+      const img = ctx.getImageData(px, py, pw, ph).data;
+      let bestDist = 0;
+      let bestRgb = [0, 0, 0];
+      const step = Math.max(1, Math.floor((pw * ph) / 900));
+      for (let i = 0; i < img.length; i += 4 * step) {
+        const r = img[i];
+        const g = img[i + 1];
+        const b = img[i + 2];
+        const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+        if (dist > bestDist) {
+          bestDist = dist;
+          bestRgb = [r, g, b];
+        }
+      }
+      if (bestDist < 45) return '#000000';
+      const [r, g, b] = bestRgb;
+      // Snap near-black text cleanly to pure black so it matches Word/Office PDFs
+      if (r < 55 && g < 55 && b < 55) return '#000000';
+      return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+    } catch {
+      return '#000000';
+    }
+  };
+
+  const resolveFontInfo = (item, textContent, page) => {
+    const styleObj = textContent.styles?.[item.fontName] || {};
+    let realFontName = item.fontName || '';
+    let objBold = false;
+    let objItalic = false;
+
+    try {
+      if (page.commonObjs && page.commonObjs.has(item.fontName)) {
+        const fObj = page.commonObjs.get(item.fontName);
+        if (fObj?.name) realFontName = String(fObj.name);
+        if (fObj?.bold) objBold = true;
+        if (fObj?.italic) objItalic = true;
+      }
+    } catch {
+      // ignore unresolved font objects
+    }
+
+    const cleanName = realFontName.replace(/^[A-Z]{6}\+/, '');
+    const styleFam = String(styleObj.fontFamily || '');
+    const isBold =
+      objBold ||
+      /bold|black|heavy|demi|semi|extrabold|ultrabold|[-,_ ]bd\b|[-,_ ]b\b/i.test(cleanName);
+    const isItalic =
+      objItalic || /italic|oblique|slant|[-,_ ]it\b|[-,_ ]i\b/i.test(cleanName);
+
+    let fontFamily = 'sans';
+    if (
+      /courier|consolas|mono|menlo|fixed|lucida\s*console/i.test(cleanName) ||
+      /monospace/i.test(styleFam)
+    ) {
+      fontFamily = 'mono';
+    } else if (
+      (/times|georgia|garamond|cambria|palatino|book\s*antiqua|century|serif/i.test(cleanName) &&
+        !/sans/i.test(cleanName)) ||
+      styleFam.trim().toLowerCase() === 'serif'
+    ) {
+      fontFamily = 'serif';
+    }
+
+    return { realFontName: cleanName || 'Helvetica', isBold, isItalic, fontFamily };
   };
 
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
@@ -1825,12 +1902,15 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
     for (const item of textContent.items) {
       if (!('str' in item) || !item.str || !item.str.trim()) continue;
       const tx = item.transform; // [a, b, c, d, e, f]
-      const fontSize = Math.max(6, Math.hypot(tx[0], tx[1]) || Math.abs(tx[3]) || 12);
+      const fontSize = Math.max(
+        5.5,
+        Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || item.height || 12
+      );
       const pdfX = tx[4];
       const pdfY = tx[5];
-      const pdfW = Math.max(item.width || fontSize * item.str.length * 0.55, 4);
+      const pdfW = Math.max(item.width || fontSize * item.str.length * 0.52, 3);
       const pdfH = Math.max(item.height || fontSize, fontSize);
-      const isBold = /bold|black|heavy|semibold/i.test(item.fontName || '');
+      const fontInfo = resolveFontInfo(item, textContent, page);
 
       rawItems.push({
         str: item.str,
@@ -1839,50 +1919,93 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
         pdfW,
         pdfH,
         fontSize,
-        isBold,
+        ...fontInfo,
       });
     }
 
-    // Group adjacent spans on the same baseline into natural editable lines
+    // Sort top-to-bottom in PDF coordinates, then left-to-right on the same baseline
     rawItems.sort((a, b) => {
-      if (Math.abs(a.pdfY - b.pdfY) > Math.max(a.fontSize, b.fontSize) * 0.45) {
-        return b.pdfY - a.pdfY; // top-to-bottom in PDF coords
+      if (Math.abs(a.pdfY - b.pdfY) > Math.max(a.fontSize, b.fontSize) * 0.42) {
+        return b.pdfY - a.pdfY;
       }
       return a.pdfX - b.pdfX;
     });
 
+    // Group adjacent spans ONLY when they share the same baseline AND typography style
+    // (preserves inline bold/italic runs like bold amounts inside regular paragraphs)
     const grouped = [];
     for (const span of rawItems) {
       const prev = grouped[grouped.length - 1];
       const sameLine =
         prev &&
-        Math.abs(span.pdfY - prev.pdfY) <= Math.max(span.fontSize, prev.fontSize) * 0.45 &&
-        span.pdfX - (prev.pdfX + prev.pdfW) <= Math.max(span.fontSize, prev.fontSize) * 1.6 &&
-        span.pdfX >= prev.pdfX - 4;
+        Math.abs(span.pdfY - prev.pdfY) <= Math.max(span.fontSize, prev.fontSize) * 0.38 &&
+        span.pdfX - (prev.pdfX + prev.pdfW) <= Math.max(span.fontSize, prev.fontSize) * 1.5 &&
+        span.pdfX >= prev.pdfX - 3;
+      const sameStyle =
+        prev &&
+        span.isBold === prev.isBold &&
+        span.isItalic === prev.isItalic &&
+        span.fontFamily === prev.fontFamily &&
+        Math.abs(span.fontSize - prev.fontSize) <= 0.6;
 
-      if (sameLine) {
+      if (sameLine && sameStyle) {
         const gap = span.pdfX - (prev.pdfX + prev.pdfW);
         const needsSpace =
-          gap > span.fontSize * 0.16 && !prev.str.endsWith(' ') && !span.str.startsWith(' ');
+          gap > span.fontSize * 0.14 && !prev.str.endsWith(' ') && !span.str.startsWith(' ');
         prev.str = prev.str + (needsSpace ? ' ' : '') + span.str;
         prev.pdfW = Math.max(prev.pdfW, span.pdfX + span.pdfW - prev.pdfX);
         prev.pdfH = Math.max(prev.pdfH, span.pdfH);
-        prev.fontSize = Math.max(prev.fontSize, span.fontSize);
-        prev.isBold = prev.isBold || span.isBold;
       } else {
         grouped.push({ ...span });
       }
     }
 
     const blocks = grouped.map((b, idx) => {
-      const padH = b.fontSize * 0.25;
-      const topPdf = b.pdfY + b.fontSize * 0.92;
-      const bottomPdf = b.pdfY - padH;
-      const left = Math.max(0, b.pdfX / baseVp.width);
-      const top = Math.max(0, (baseVp.height - topPdf) / baseVp.height);
+      // Compute neighbor clamps in PDF user space so editing never clips adjacent lines/spans
+      let maxTopPdf = null;
+      let minBottomPdf = null;
+      let maxRightPdf = null;
+
+      for (let j = 0; j < grouped.length; j++) {
+        if (j === idx) continue;
+        const other = grouped[j];
+        const horizOverlap = other.pdfX < b.pdfX + b.pdfW + 3 && other.pdfX + other.pdfW > b.pdfX - 3;
+
+        if (horizOverlap) {
+          if (other.pdfY > b.pdfY + b.fontSize * 0.4) {
+            const limitTop = other.pdfY - other.fontSize * 0.24;
+            if (maxTopPdf === null || limitTop < maxTopPdf) maxTopPdf = limitTop;
+          } else if (other.pdfY < b.pdfY - b.fontSize * 0.4) {
+            const limitBot = other.pdfY + other.fontSize * 0.86;
+            if (minBottomPdf === null || limitBot > minBottomPdf) minBottomPdf = limitBot;
+          }
+        }
+
+        if (
+          Math.abs(other.pdfY - b.pdfY) <= Math.max(b.fontSize, other.fontSize) * 0.4 &&
+          other.pdfX >= b.pdfX + b.pdfW - 2
+        ) {
+          const limitRight = other.pdfX - 0.6;
+          if (maxRightPdf === null || limitRight < maxRightPdf) maxRightPdf = limitRight;
+        }
+      }
+
+      const [vpX, vpY] = baseVp.convertToViewportPoint(b.pdfX, b.pdfY);
+      const minTopVp = maxTopPdf !== null ? baseVp.convertToViewportPoint(b.pdfX, maxTopPdf)[1] : null;
+      const maxBottomVp =
+        minBottomPdf !== null ? baseVp.convertToViewportPoint(b.pdfX, minBottomPdf)[1] : null;
+      const maxRightVp =
+        maxRightPdf !== null ? baseVp.convertToViewportPoint(maxRightPdf, b.pdfY)[0] : null;
+
+      const padH = b.fontSize * 0.22;
+      const topVp = Math.max(0, vpY - b.fontSize * 0.86);
+      const botVp = Math.min(baseVp.height, vpY + padH);
+      const left = Math.max(0, vpX / baseVp.width);
+      const top = Math.max(0, topVp / baseVp.height);
       const width = Math.min(1 - left, b.pdfW / baseVp.width);
-      const height = Math.min(1 - top, (topPdf - bottomPdf) / baseVp.height);
+      const height = Math.min(1 - top, (botVp - topVp) / baseVp.height);
       const bgColor = sampleBgColor(ctx, canvas.width, canvas.height, left, top, width, height);
+      const colorHex = sampleInkColor(ctx, canvas.width, canvas.height, left, top, width, height, bgColor);
 
       return {
         id: `p${pageNum}-b${idx}`,
@@ -1893,14 +2016,26 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
         pdfY: b.pdfY,
         pdfW: b.pdfW,
         pdfH: b.pdfH,
+        vpX,
+        vpY,
+        minBottomPdf,
+        maxTopPdf,
+        maxRightPdf,
+        minTopVp,
+        maxBottomVp,
+        maxRightVp,
         fontSize: Math.round(b.fontSize * 10) / 10,
+        realFontName: b.realFontName,
+        fontFamily: b.fontFamily,
         isBold: b.isBold,
+        isItalic: b.isItalic,
         left,
         top,
         width,
         height,
         bgColor,
-        colorHex: '#18181b',
+        originalColorHex: colorHex,
+        colorHex,
         deleted: false,
       };
     });
@@ -1919,8 +2054,8 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
 }
 
 /**
- * Save inline PDF edits: cleanly patches modified/deleted existing text blocks using
- * sampled background fills and stamps new crisp vector text + custom annotations.
+ * Save inline PDF edits in-browser: uses tight neighbor-clamped background fills in pass 1
+ * and calibrated vector typography (Sans/Serif/Mono × Regular/Bold/Italic) in pass 2.
  */
 export async function saveEditedPdf(file, { textEdits = [], annotations = [] }) {
   if (!textEdits.length && !annotations.length) {
@@ -1928,51 +2063,127 @@ export async function saveEditedPdf(file, { textEdits = [], annotations = [] }) 
   }
 
   const hexToRgb = (hex) => {
-    const clean = (hex || '#18181b').replace('#', '');
+    const clean = (hex || '#000000').replace('#', '');
     const r = parseInt(clean.substring(0, 2), 16) / 255;
     const g = parseInt(clean.substring(2, 4), 16) / 255;
     const b = parseInt(clean.substring(4, 6), 16) / 255;
-    return rgb(r, g, b);
+    return rgb(Number.isFinite(r) ? r : 0, Number.isFinite(g) ? g : 0, Number.isFinite(b) ? b : 0);
   };
 
   const srcBytes = await file.arrayBuffer();
   const doc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
-  const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontCache = {};
+  const getFont = async (family = 'sans', isBold = false, isItalic = false) => {
+    const key = `${family}-${isBold ? 'b' : 'r'}-${isItalic ? 'i' : 'n'}`;
+    if (fontCache[key]) return fontCache[key];
+    const table = {
+      sans: {
+        rn: StandardFonts.Helvetica,
+        bn: StandardFonts.HelveticaBold,
+        ri: StandardFonts.HelveticaOblique,
+        bi: StandardFonts.HelveticaBoldOblique,
+      },
+      serif: {
+        rn: StandardFonts.TimesRoman,
+        bn: StandardFonts.TimesRomanBold,
+        ri: StandardFonts.TimesRomanItalic,
+        bi: StandardFonts.TimesRomanBoldItalic,
+      },
+      mono: {
+        rn: StandardFonts.Courier,
+        bn: StandardFonts.CourierBold,
+        ri: StandardFonts.CourierOblique,
+        bi: StandardFonts.CourierBoldOblique,
+      },
+    };
+    const famMap = table[family] || table.sans;
+    const stdName = famMap[`${isBold ? 'b' : 'r'}${isItalic ? 'i' : 'n'}`];
+    fontCache[key] = await doc.embedFont(stdName);
+    return fontCache[key];
+  };
+
   const pages = doc.getPages();
 
+  // Pass 1: draw tight, neighbor-clamped background cover rectangles first
+  // so no cover box can ever paint over newly drawn replacement text on adjacent lines.
   for (const edit of textEdits) {
     const page = pages[edit.pageNumber - 1];
     if (!page) continue;
 
-    // Cover original text cleanly with the sampled surrounding background color
     const bg = edit.bgColor || { r: 1, g: 1, b: 1 };
-    const padX = 2.5;
-    const padBot = Math.max(3, edit.fontSize * 0.28);
-    const padTop = Math.max(3, edit.fontSize * 0.2);
+    const origSize = edit.fontSize || 12;
+    const padX = Math.min(1.0, origSize * 0.08);
+    const coverX = Math.max(0, edit.pdfX - padX);
+    const rawRight = edit.pdfX + edit.pdfW + padX;
+    const coverRight =
+      edit.maxRightPdf != null ? Math.min(rawRight, edit.maxRightPdf) : rawRight;
+
+    const rawBottom = edit.pdfY - Math.max(1.2, origSize * 0.22);
+    const coverBottom =
+      edit.minBottomPdf != null ? Math.max(rawBottom, edit.minBottomPdf) : rawBottom;
+    const rawTop = edit.pdfY + origSize * 0.86;
+    const coverTop = edit.maxTopPdf != null ? Math.min(rawTop, edit.maxTopPdf) : rawTop;
+
+    const coverW = Math.max(2, coverRight - coverX);
+    const coverH = Math.max(origSize * 0.85, coverTop - coverBottom);
 
     page.drawRectangle({
-      x: Math.max(0, edit.pdfX - padX),
-      y: Math.max(0, edit.pdfY - padBot),
-      width: edit.pdfW + padX * 2,
-      height: edit.fontSize + padBot + padTop,
+      x: coverX,
+      y: Math.max(0, coverBottom),
+      width: coverW,
+      height: coverH,
       color: rgb(bg.r, bg.g, bg.b),
     });
-
-    // Draw updated crisp vector text if not deleted
-    if (!edit.deleted && edit.text && edit.text.trim()) {
-      const chosenFont = edit.isBold ? fontBold : fontRegular;
-      const size = edit.newFontSize || edit.fontSize || 12;
-      page.drawText(edit.text, {
-        x: edit.pdfX,
-        y: edit.pdfY,
-        size,
-        font: chosenFont,
-        color: hexToRgb(edit.colorHex),
-      });
-    }
   }
 
+  // Pass 2: draw crisp replacement vector text calibrated to original font width
+  for (const edit of textEdits) {
+    const page = pages[edit.pageNumber - 1];
+    if (!page || edit.deleted || !edit.text || !edit.text.trim()) continue;
+
+    const chosenFont = await getFont(edit.fontFamily || 'sans', Boolean(edit.isBold), Boolean(edit.isItalic));
+    const origSize = edit.fontSize || 12;
+    const userResized = edit.newFontSize != null && Math.abs(edit.newFontSize - origSize) > 0.05;
+    let size = userResized ? edit.newFontSize : origSize;
+
+    // Calibrate StandardFont metric width against original PDF span width when user didn't resize
+    if (!userResized && edit.originalText && edit.originalText.length >= 4 && edit.pdfW > 8) {
+      try {
+        const measuredOrig = chosenFont.widthOfTextAtSize(edit.originalText, origSize);
+        if (measuredOrig > 0) {
+          const ratio = edit.pdfW / measuredOrig;
+          if (ratio < 0.98) {
+            size = origSize * Math.max(0.84, Math.min(1.02, ratio));
+          }
+        }
+      } catch {
+        // ignore characters outside WinAnsi
+      }
+    }
+
+    // Prevent colliding with an untouched span immediately to the right on the same line
+    if (edit.maxRightPdf != null && edit.maxRightPdf > edit.pdfX + 10) {
+      try {
+        const availW = edit.maxRightPdf - edit.pdfX - 1;
+        const newW = chosenFont.widthOfTextAtSize(edit.text, size);
+        if (newW > availW && availW > 0) {
+          size = size * Math.max(0.78, availW / newW);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    page.drawText(edit.text, {
+      x: edit.pdfX,
+      y: edit.pdfY,
+      size,
+      font: chosenFont,
+      color: hexToRgb(edit.colorHex),
+    });
+  }
+
+  const fontBold = await getFont('sans', true, false);
   for (const ann of annotations) {
     const page = pages[ann.pageNumber - 1];
     if (!page) continue;

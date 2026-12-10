@@ -27,6 +27,7 @@ class PdfToolController extends Controller
             'excel' => false,
             'markdown' => false,
             'ocr' => false,
+            'pymupdf' => false,
         ];
 
         $hasTesseract = (bool) $this->findBinary('tesseract');
@@ -44,6 +45,7 @@ class PdfToolController extends Controller
                 'excel' => $pyCaps['excel'],
                 'markdown' => $pyCaps['markdown'],
                 'ocr' => $hasTesseract && $pyCaps['ocr'],
+                'pymupdf' => (bool) ($pyCaps['pymupdf'] ?? false),
             ],
         ]);
     }
@@ -600,6 +602,54 @@ class PdfToolController extends Controller
         ]);
     }
 
+    /**
+     * Native format-preserving PDF text editing using PyMuPDF (transparent glyph removal + matched TrueType fonts).
+     */
+    public function editPdf(Request $request): BinaryFileResponse|JsonResponse
+    {
+        $python = $this->findBinary('python');
+        if (! $python) {
+            return $this->error('Python + PyMuPDF no están instalados en este servidor.', 503);
+        }
+
+        $request->validate([
+            'file' => 'required|file',
+            'payload' => 'required|string',
+        ]);
+
+        $decoded = json_decode((string) $request->input('payload'), true);
+        if (! is_array($decoded)) {
+            return $this->error('El formato de cambios enviados no es válido.', 422);
+        }
+
+        $upload = $request->file('file');
+        $tmpDir = $this->makeTempDir('editpdf');
+        $stem = $this->sanitizeStem($upload->getClientOriginalName());
+        $inPath = $tmpDir.DIRECTORY_SEPARATOR.'input.pdf';
+        $outPath = $tmpDir.DIRECTORY_SEPARATOR."{$stem}-editado.pdf";
+        $payloadPath = $tmpDir.DIRECTORY_SEPARATOR.'payload.json';
+
+        $upload->move($tmpDir, 'input.pdf');
+        file_put_contents($payloadPath, json_encode($decoded, JSON_UNESCAPED_UNICODE));
+
+        $result = Process::timeout(120)->run([
+            $python,
+            base_path('scripts/pdf_worker.py'),
+            'edit-pdf',
+            $inPath,
+            $outPath,
+            $payloadPath,
+        ]);
+
+        if (! $result->successful() || ! file_exists($outPath)) {
+            return $this->error('No se pudieron aplicar las ediciones nativas al PDF.', 500);
+        }
+
+        return $this->downloadFile($outPath, "{$stem}-editado.pdf", 'application/pdf', [
+            'X-Engine-Used' => 'laravel-pymupdf-native',
+        ]);
+    }
+
     public function sampleDocx(): BinaryFileResponse|JsonResponse
     {
         return $this->runWorkerSample(
@@ -754,16 +804,22 @@ class PdfToolController extends Controller
         }
 
         $candidates = match ($key) {
-            'gs' => ['gs', 'gswin64c', 'gswin32c'],
+            'gs' => array_merge(
+                ['gs', 'gswin64c', 'gswin32c'],
+                PHP_OS_FAMILY === 'Windows' ? (glob('C:/Program Files/gs/gs*/bin/gswin64c.exe') ?: []) : []
+            ),
             'soffice' => [
                 'soffice',
                 'libreoffice',
                 'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
                 'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
             ],
-            'qpdf' => ['qpdf', 'C:\\Program Files\\qpdf\\bin\\qpdf.exe'],
+            'qpdf' => array_merge(
+                ['qpdf', 'C:\\Program Files\\qpdf\\bin\\qpdf.exe'],
+                PHP_OS_FAMILY === 'Windows' ? (glob('C:/Program Files/qpdf*/bin/qpdf.exe') ?: []) : []
+            ),
             'tesseract' => ['tesseract', 'C:\\Program Files\\Tesseract-OCR\\tesseract.exe'],
-            'python' => ['python3', 'python', 'py'],
+            'python' => PHP_OS_FAMILY === 'Windows' ? ['python', 'py', 'python3'] : ['python3', 'python'],
             default => [$key],
         };
 
@@ -775,9 +831,13 @@ class PdfToolController extends Controller
             }
             $probe = Process::timeout(4)->run([$whichCmd, $cand]);
             if ($probe->successful()) {
-                $firstLine = trim(explode("\n", trim($probe->output()))[0] ?? '');
-                if ($firstLine !== '') {
-                    return $firstLine;
+                $lines = array_filter(array_map('trim', explode("\n", trim($probe->output()))));
+                foreach ($lines as $line) {
+                    // Skip Windows Microsoft Store dummy App Execution Aliases
+                    if ($key === 'python' && stripos($line, 'WindowsApps') !== false) {
+                        continue;
+                    }
+                    return $line;
                 }
             }
         }
@@ -790,15 +850,15 @@ class PdfToolController extends Controller
         $probe = Process::timeout(8)->run([
             $python,
             '-c',
-            'import json, importlib.util as u; print(json.dumps({"pdf2docx": bool(u.find_spec("pdf2docx")), "pptx": bool(u.find_spec("pptx")), "excel": bool(u.find_spec("openpyxl")) and bool(u.find_spec("pymupdf")), "markdown": bool(u.find_spec("pymupdf4llm")), "ocr": bool(u.find_spec("ocrmypdf"))}))',
+            'import json, importlib.util as u; has_mupdf = bool(u.find_spec("pymupdf")); print(json.dumps({"pdf2docx": bool(u.find_spec("pdf2docx")), "pptx": bool(u.find_spec("pptx")), "excel": bool(u.find_spec("openpyxl")) and has_mupdf, "markdown": bool(u.find_spec("pymupdf4llm")), "ocr": bool(u.find_spec("ocrmypdf")), "pymupdf": has_mupdf}))',
         ]);
 
         if (! $probe->successful()) {
-            return ['pdf2docx' => false, 'pptx' => false, 'excel' => false, 'markdown' => false, 'ocr' => false];
+            return ['pdf2docx' => false, 'pptx' => false, 'excel' => false, 'markdown' => false, 'ocr' => false, 'pymupdf' => false];
         }
 
         return json_decode(trim($probe->output()), true) ?: [
-            'pdf2docx' => false, 'pptx' => false, 'excel' => false, 'markdown' => false, 'ocr' => false,
+            'pdf2docx' => false, 'pptx' => false, 'excel' => false, 'markdown' => false, 'ocr' => false, 'pymupdf' => false,
         ];
     }
 }

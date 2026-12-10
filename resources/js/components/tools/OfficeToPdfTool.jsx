@@ -162,7 +162,9 @@ export default function OfficeToPdfTool({ tool, backendStatus, onChainToTool, no
               className="info-box"
               style={{ borderColor: '#fecaca', background: '#fef2f2', color: '#991b1b' }}
             >
-              El servidor backend de conversión no responde en este momento.
+              {backendStatus?.online
+                ? 'LibreOffice no está instalado o configurado en este servidor (CLAROPDF_SOFFICE_BIN).'
+                : 'El servidor Laravel de conversión no responde en este momento.'}
             </div>
           )}
         </div>

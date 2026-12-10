@@ -170,8 +170,9 @@ export default function PdfToWordTool({
               className="info-box"
               style={{ borderColor: '#fecaca', background: '#fef2f2', color: '#991b1b' }}
             >
-              El servidor backend de conversión no responde en este momento. Inicia el backend
-              FastAPI o Docker Compose para convertir a Word.
+              {backendStatus?.online
+                ? 'Falta el motor Python pdf2docx en el servidor. Instala scripts/requirements.txt en scripts/.venv para convertir a Word.'
+                : 'El servidor Laravel de conversión no responde en este momento.'}
             </div>
           )}
         </div>

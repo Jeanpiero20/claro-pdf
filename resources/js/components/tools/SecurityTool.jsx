@@ -268,8 +268,9 @@ export default function SecurityTool({
               className="info-box"
               style={{ borderColor: '#fecaca', background: '#fef2f2', color: '#991b1b' }}
             >
-              El servidor backend de seguridad no responde en este momento. Inicia FastAPI o Docker
-              Compose para usar cifrado AES-256.
+              {backendStatus?.online
+                ? 'qpdf no está instalado o configurado en este servidor (CLAROPDF_QPDF_BIN).'
+                : 'El servidor Laravel de seguridad no responde en este momento.'}
             </div>
           )}
         </div>

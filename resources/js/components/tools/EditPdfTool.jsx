@@ -10,11 +10,13 @@ import {
   Plus,
   Replace,
   RotateCcw,
+  Server,
   Trash2,
   Type,
 } from 'lucide-react';
 import Dropzone from '../Dropzone';
 import ResultView from '../ResultView';
+import { editPdfServer } from '../../utils/apiClient';
 import {
   createSamplePdf,
   extractEditableTextBlocks,
@@ -24,7 +26,8 @@ import {
 } from '../../utils/pdfEngine';
 
 const COLORS = [
-  { hex: '#18181b', label: 'Negro' },
+  { hex: '#000000', label: 'Negro puro' },
+  { hex: '#18181b', label: 'Gris oscuro' },
   { hex: '#e5322d', label: 'Rojo' },
   { hex: '#2563eb', label: 'Azul' },
   { hex: '#15803d', label: 'Verde' },
@@ -32,6 +35,7 @@ const COLORS = [
 
 export default function EditPdfTool({
   tool,
+  backendStatus,
   initialFile,
   onConsumeInitial,
   onChainToTool,
@@ -130,9 +134,10 @@ export default function EditPdfTool({
       if (
         !updated.deleted &&
         updated.text === selectedBlock.originalText &&
-        updated.colorHex === '#18181b' &&
-        updated.newFontSize === selectedBlock.fontSize &&
-        updated.isBold === selectedBlock.isBold
+        updated.colorHex === (selectedBlock.originalColorHex || '#000000') &&
+        Math.abs((updated.newFontSize ?? selectedBlock.fontSize) - selectedBlock.fontSize) < 0.05 &&
+        Boolean(updated.isBold) === Boolean(selectedBlock.isBold) &&
+        Boolean(updated.isItalic) === Boolean(selectedBlock.isItalic)
       ) {
         const copy = { ...prev };
         delete copy[selectedBlock.id];
@@ -224,14 +229,32 @@ export default function EditPdfTool({
 
   const textEditsList = Object.values(editsById);
   const totalChanges = textEditsList.length + annotations.length;
+  const nativeProReady = Boolean(
+    backendStatus?.online && (backendStatus?.engines?.pymupdf || backendStatus?.engines?.excel)
+  );
 
   const handleSave = async () => {
     setProcessing(true);
     try {
-      const res = await saveEditedPdf(file, {
-        textEdits: textEditsList,
-        annotations,
-      });
+      let res;
+      if (nativeProReady) {
+        try {
+          res = await editPdfServer(file, {
+            textEdits: textEditsList,
+            annotations,
+          });
+        } catch {
+          res = await saveEditedPdf(file, {
+            textEdits: textEditsList,
+            annotations,
+          });
+        }
+      } else {
+        res = await saveEditedPdf(file, {
+          textEdits: textEditsList,
+          annotations,
+        });
+      }
       setResult(res);
       triggerDownload(res.blob, res.filename);
     } catch (err) {
@@ -384,10 +407,17 @@ export default function EditPdfTool({
                         : isSelected
                           ? 'rgba(37, 99, 235, 0.12)'
                           : 'transparent',
-                      color: isModified ? edited.colorHex || '#18181b' : 'transparent',
-                      fontSize: `${Math.max(9, Math.round(((edited?.newFontSize || block.fontSize) * 580) / currentPage.width))}px`,
+                      color: isModified ? edited.colorHex || '#000000' : 'transparent',
+                      fontSize: `${Math.max(8, ((edited?.newFontSize || block.fontSize) * 580) / currentPage.width)}px`,
                       fontWeight: (edited?.isBold ?? block.isBold) ? 700 : 400,
-                      fontFamily: 'Helvetica, Arial, sans-serif',
+                      fontStyle: (edited?.isItalic ?? block.isItalic) ? 'italic' : 'normal',
+                      fontFamily:
+                        block.fontFamily === 'serif'
+                          ? '"Times New Roman", Times, serif'
+                          : block.fontFamily === 'mono'
+                            ? '"Courier New", Courier, monospace'
+                            : 'Arial, Helvetica, sans-serif',
+                      lineHeight: 1,
                       textAlign: 'left',
                       display: 'flex',
                       alignItems: 'center',
@@ -549,31 +579,54 @@ export default function EditPdfTool({
                     }
                   />
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, alignItems: 'center' }}>
-                    <label className="field-label" style={{ gap: 8 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11, color: 'var(--ink-secondary)' }}>
+                    <span className="mono-chip" title="Fuente detectada en el PDF">
+                      {selectedBlock.realFontName || 'Sans'} · {selectedBlock.fontSize} pt
+                    </span>
+                    {nativeProReady && (
+                      <span className="mono-chip" style={{ color: '#15803d', borderColor: '#bbf7d0', background: '#f0fdf4' }}>
+                        <Server size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                        Motor nativo PyMuPDF
+                      </span>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 6, alignItems: 'center' }}>
+                    <label className="field-label" style={{ gap: 6 }}>
                       <span>Tamaño</span>
                       <input
                         type="number"
-                        min={6}
-                        max={48}
+                        min={5}
+                        max={72}
+                        step={0.5}
                         className="text-input"
-                        style={{ width: 74, padding: '6px 8px' }}
-                        value={Math.round(selectedEdit.newFontSize || selectedEdit.fontSize)}
-                        onChange={(e) =>
-                          updateSelectedEdit({
-                            newFontSize: Math.max(6, parseInt(e.target.value, 10) || 12),
-                          })
-                        }
+                        style={{ width: 68, padding: '6px 8px' }}
+                        value={selectedEdit.newFontSize ?? selectedEdit.fontSize}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            updateSelectedEdit({ newFontSize: Math.max(5, parsed) });
+                          }
+                        }}
                       />
                     </label>
 
-                    <label className="checkbox-row" style={{ padding: '6px 10px' }}>
+                    <label className="checkbox-row" style={{ padding: '6px 8px' }}>
                       <input
                         type="checkbox"
                         checked={Boolean(selectedEdit.isBold)}
                         onChange={(e) => updateSelectedEdit({ isBold: e.target.checked })}
                       />
                       <span>Negrita</span>
+                    </label>
+
+                    <label className="checkbox-row" style={{ padding: '6px 8px' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedEdit.isItalic)}
+                        onChange={(e) => updateSelectedEdit({ isItalic: e.target.checked })}
+                      />
+                      <span>Cursiva</span>
                     </label>
                   </div>
 
@@ -582,7 +635,7 @@ export default function EditPdfTool({
                       <button
                         key={c.hex}
                         type="button"
-                        className={`swatch-btn ${(selectedEdit.colorHex || '#18181b') === c.hex ? 'active' : ''}`}
+                        className={`swatch-btn ${(selectedEdit.colorHex || '#000000') === c.hex ? 'active' : ''}`}
                         title={c.label}
                         onClick={() => updateSelectedEdit({ colorHex: c.hex })}
                       >

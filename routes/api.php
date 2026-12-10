@@ -20,6 +20,7 @@ Route::post('/pdf-to-ppt', [PdfToolController::class, 'pdfToPpt']);
 Route::post('/pdf-to-excel', [PdfToolController::class, 'pdfToExcel']);
 Route::post('/pdf-to-markdown', [PdfToolController::class, 'pdfToMarkdown']);
 Route::post('/extract-images', [PdfToolController::class, 'extractImages']);
+Route::post('/edit-pdf', [PdfToolController::class, 'editPdf']);
 
 Route::get('/sample-docx', [PdfToolController::class, 'sampleDocx']);
 Route::get('/sample-xlsx', [PdfToolController::class, 'sampleXlsx']);

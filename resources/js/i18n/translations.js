@@ -24,7 +24,7 @@ export const UI_TEXT = {
     trust3Desc:
       'Combina herramientas al instante: pasa un PDF de OCR directo a Extraer Texto o de Word a PDF directo a Firmar o Proteger.',
     footerLeft: '37 herramientas PDF, Office y Nitro Pro 100% libres y sin marcas de agua',
-    footerRight: 'Arquitectura híbrida: navegador local + FastAPI (Ghostscript · LibreOffice · Tesseract · qpdf)',
+    footerRight: 'Arquitectura híbrida: navegador local + Laravel 12 (Ghostscript · LibreOffice · Tesseract · qpdf)',
     categories: {
       all: 'Todos',
       ordenar: 'Ordenar PDF',
@@ -61,7 +61,7 @@ export const UI_TEXT = {
     trust3Desc:
       'Chain workflows in one click: send an OCR output straight to Extract Text, or Word-to-PDF straight into Sign or Protect.',
     footerLeft: '37 free, watermark-free PDF, Office & Nitro Pro tools',
-    footerRight: 'Hybrid architecture: browser local + FastAPI (Ghostscript · LibreOffice · Tesseract · qpdf)',
+    footerRight: 'Hybrid architecture: browser local + Laravel 12 (Ghostscript · LibreOffice · Tesseract · qpdf)',
     categories: {
       all: 'All',
       ordenar: 'Organize PDF',

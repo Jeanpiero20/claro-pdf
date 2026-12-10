@@ -285,6 +285,265 @@ def cmd_sample_scanned_pdf(out_path):
     out_pdf.close()
 
 
+def _hex_to_rgb01(hex_color):
+    clean = (hex_color or "#000000").lstrip("#")
+    if len(clean) != 6:
+        return (0.0, 0.0, 0.0)
+    try:
+        return (
+            int(clean[0:2], 16) / 255.0,
+            int(clean[2:4], 16) / 255.0,
+            int(clean[4:6], 16) / 255.0,
+        )
+    except ValueError:
+        return (0.0, 0.0, 0.0)
+
+
+def _resolve_system_font(real_font_name, font_family, is_bold, is_italic):
+    """
+    Match a PDF font name/family + weight/style to a real installed TrueType font
+    on Windows (C:\\Windows\\Fonts) or Linux (/usr/share/fonts), falling back to Base-14.
+    Returns (ttf_path_or_none, base14_name).
+    """
+    name = (real_font_name or "").lower()
+    fam = (font_family or "sans").lower()
+
+    if fam == "serif":
+        base14 = "tibi" if (is_bold and is_italic) else ("tibo" if is_bold else ("tiit" if is_italic else "tiro"))
+    elif fam == "mono":
+        base14 = "cobi" if (is_bold and is_italic) else ("cobo" if is_bold else ("coit" if is_italic else "cour"))
+    else:
+        base14 = "hebi" if (is_bold and is_italic) else ("hebo" if is_bold else ("heit" if is_italic else "helv"))
+
+    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    linux_dirs = [
+        Path("/usr/share/fonts/truetype/liberation"),
+        Path("/usr/share/fonts/truetype/liberation2"),
+        Path("/usr/share/fonts/truetype/dejavu"),
+        Path("/usr/share/fonts/truetype/msttcorefonts"),
+    ]
+
+    style_idx = (2 if is_italic else 0) + (1 if is_bold else 0)  # 0=reg, 1=bold, 2=italic, 3=bolditalic
+
+    win_map = {
+        "calibri": ("calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf"),
+        "arial": ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
+        "helvetica": ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
+        "times": ("times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"),
+        "georgia": ("georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"),
+        "verdana": ("verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"),
+        "tahoma": ("tahoma.ttf", "tahomabd.ttf", "tahoma.ttf", "tahomabd.ttf"),
+        "segoe": ("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"),
+        "cambria": ("cambria.ttc", "cambriab.ttf", "cambriai.ttf", "cambriaz.ttf"),
+        "courier": ("cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"),
+        "consolas": ("consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"),
+    }
+
+    linux_map = {
+        "sans": ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf"),
+        "serif": ("LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf"),
+        "mono": ("LiberationMono-Regular.ttf", "LiberationMono-Bold.ttf", "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf"),
+        "dejavu_sans": ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"),
+        "dejavu_serif": ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf"),
+    }
+
+    # Try exact Windows font family match first
+    candidate_keys = []
+    for key in win_map:
+        if key in name:
+            candidate_keys.append(key)
+    if fam == "serif":
+        candidate_keys.extend(["times", "georgia"])
+    elif fam == "mono":
+        candidate_keys.extend(["cour", "consolas", "courier"])
+    else:
+        candidate_keys.extend(["arial", "calibri", "segoe", "tahoma"])
+
+    if win_fonts.exists():
+        for key in candidate_keys:
+            files = win_map.get(key)
+            if not files:
+                continue
+            cand = win_fonts / files[style_idx]
+            if cand.exists() and cand.suffix.lower() == ".ttf":
+                return (str(cand), base14)
+
+    # Try Linux Liberation (metric-compatible with Arial/Times/Courier) or DejaVu
+    linux_keys = [fam] + (["dejavu_serif"] if fam == "serif" else ["dejavu_sans"])
+    for key in linux_keys:
+        files = linux_map.get(key)
+        if not files:
+            continue
+        fname = files[style_idx]
+        for ldir in linux_dirs:
+            cand = ldir / fname
+            if cand.exists():
+                return (str(cand), base14)
+
+    return (None, base14)
+
+
+def cmd_edit_pdf(in_path, out_path, payload_path):
+    import pymupdf
+
+    with open(payload_path, "r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+
+    text_edits = payload.get("textEdits") or []
+    annotations = payload.get("annotations") or []
+
+    doc = pymupdf.open(in_path)
+
+    edits_by_page = {}
+    for ed in text_edits:
+        pno = int(ed.get("pageNumber", 1))
+        edits_by_page.setdefault(pno, []).append(ed)
+
+    anns_by_page = {}
+    for ann in annotations:
+        pno = int(ann.get("pageNumber", 1))
+        anns_by_page.setdefault(pno, []).append(ann)
+
+    img_none = getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0)
+    gfx_none = getattr(pymupdf, "PDF_REDACT_LINE_ART_NONE", 0)
+
+    for page_num in sorted(set(edits_by_page.keys()) | set(anns_by_page.keys())):
+        if page_num < 1 or page_num > len(doc):
+            continue
+        page = doc[page_num - 1]
+        pw, ph = page.rect.width, page.rect.height
+        page_edits = edits_by_page.get(page_num, [])
+
+        # Pass 1: transparently delete ONLY the original text glyphs inside each span
+        # (fill=False draws zero white boxes; graphics=NONE keeps underlines/borders/logos intact).
+        if page_edits:
+            for ed in page_edits:
+                orig_size = float(ed.get("fontSize") or 12.0)
+                vp_x = float(ed["vpX"]) if ed.get("vpX") is not None else float(ed.get("pdfX", 0.0))
+                vp_y = float(ed["vpY"]) if ed.get("vpY") is not None else (ph - float(ed.get("pdfY", 0.0)))
+                pdf_w = float(ed.get("pdfW") or max(orig_size * 2.0, 10.0))
+
+                inset_x = min(0.5, pdf_w * 0.08)
+                x0 = max(0.0, vp_x + inset_x)
+                raw_x1 = min(pw, vp_x + pdf_w - inset_x)
+                if ed.get("maxRightVp") is not None:
+                    raw_x1 = min(raw_x1, float(ed["maxRightVp"]) - 0.3)
+                x1 = max(x0 + 1.0, raw_x1)
+
+                y0 = max(0.0, vp_y - orig_size * 0.65)
+                if ed.get("minTopVp") is not None:
+                    y0 = max(y0, float(ed["minTopVp"]) + 0.5)
+                y1 = min(ph, vp_y + orig_size * 0.14)
+                if ed.get("maxBottomVp") is not None:
+                    y1 = min(y1, float(ed["maxBottomVp"]) - 0.5)
+                if y1 <= y0 + 1.0:
+                    y0 = max(0.0, vp_y - orig_size * 0.5)
+                    y1 = min(ph, vp_y + 1.0)
+
+                page.add_redact_annot(pymupdf.Rect(x0, y0, x1, y1), fill=False)
+
+            page.apply_redactions(images=img_none, graphics=gfx_none)
+
+        # Pass 2: insert crisp replacement text using matched TrueType system font
+        registered_fonts = {}
+        font_objects = {}
+
+        def get_page_font(real_name, fam, bold, italic):
+            ttf_path, base14 = _resolve_system_font(real_name, fam, bold, italic)
+            if ttf_path:
+                if ttf_path not in registered_fonts:
+                    alias = f"cf{len(registered_fonts)}"
+                    page.insert_font(fontname=alias, fontfile=ttf_path)
+                    registered_fonts[ttf_path] = alias
+                    font_objects[alias] = pymupdf.Font(fontfile=ttf_path)
+                alias = registered_fonts[ttf_path]
+                return alias, font_objects[alias]
+            if base14 not in font_objects:
+                font_objects[base14] = pymupdf.Font(base14)
+            return base14, font_objects[base14]
+
+        for ed in page_edits:
+            if ed.get("deleted"):
+                continue
+            new_text = ed.get("text") or ""
+            if not new_text.strip():
+                continue
+
+            orig_size = float(ed.get("fontSize") or 12.0)
+            new_size_raw = ed.get("newFontSize")
+            user_resized = new_size_raw is not None and abs(float(new_size_raw) - orig_size) > 0.05
+            size = float(new_size_raw) if user_resized else orig_size
+
+            vp_x = float(ed["vpX"]) if ed.get("vpX") is not None else float(ed.get("pdfX", 0.0))
+            vp_y = float(ed["vpY"]) if ed.get("vpY") is not None else (ph - float(ed.get("pdfY", 0.0)))
+            pdf_w = float(ed.get("pdfW") or 0.0)
+
+            font_alias, font_obj = get_page_font(
+                ed.get("realFontName", ""),
+                ed.get("fontFamily", "sans"),
+                bool(ed.get("isBold", False)),
+                bool(ed.get("isItalic", False)),
+            )
+
+            orig_text = ed.get("originalText") or ""
+            if not user_resized and len(orig_text) >= 4 and pdf_w > 8:
+                measured_orig = font_obj.text_length(orig_text, fontsize=orig_size)
+                if measured_orig > 0:
+                    ratio = pdf_w / measured_orig
+                    if ratio < 0.98:
+                        size = orig_size * max(0.84, min(1.02, ratio))
+
+            if ed.get("maxRightVp") is not None:
+                avail_w = float(ed["maxRightVp"]) - vp_x - 1.0
+                if avail_w > 10:
+                    new_w = font_obj.text_length(new_text, fontsize=size)
+                    if new_w > avail_w:
+                        size = size * max(0.78, avail_w / new_w)
+
+            page.insert_text(
+                pymupdf.Point(vp_x, vp_y),
+                new_text,
+                fontsize=size,
+                fontname=font_alias,
+                color=_hex_to_rgb01(ed.get("colorHex", "#000000")),
+            )
+
+        # Pass 3: apply inserted annotations (new text, highlights, whiteout)
+        for ann in anns_by_page.get(page_num, []):
+            ann_type = ann.get("type")
+            color = _hex_to_rgb01(ann.get("colorHex", "#000000"))
+            if ann_type == "text" and ann.get("text"):
+                fsize = float(ann.get("fontSize") or 15.0)
+                ax = float(ann.get("x", 0.1)) * pw
+                ay = min(ph - 6.0, float(ann.get("y", 0.1)) * ph + fsize)
+                alias, _ = get_page_font("Arial", "sans", True, False)
+                page.insert_text(
+                    pymupdf.Point(ax, ay),
+                    ann["text"],
+                    fontsize=fsize,
+                    fontname=alias,
+                    color=color,
+                )
+            elif ann_type in ("highlight", "whiteout"):
+                rx = float(ann.get("x", 0.1)) * pw
+                ry = float(ann.get("y", 0.1)) * ph
+                rw = float(ann.get("w", 0.26)) * pw
+                rh = float(ann.get("h", 0.045)) * ph
+                rect = pymupdf.Rect(rx, ry, rx + rw, ry + rh)
+                if ann_type == "whiteout":
+                    page.draw_rect(rect, color=None, fill=(1.0, 1.0, 1.0))
+                else:
+                    page.draw_rect(rect, color=None, fill=color, fill_opacity=0.32)
+
+    try:
+        doc.subset_fonts()
+    except Exception:
+        pass
+
+    doc.save(out_path, deflate=True, garbage=3)
+    doc.close()
+
+
 def main():
     if len(sys.argv) < 3:
         sys.stderr.write("Usage: pdf_worker.py <command> <args...>\n")
@@ -306,6 +565,8 @@ def main():
         cmd_pdf_to_markdown(sys.argv[2])
     elif cmd == "extract-images":
         cmd_extract_images(sys.argv[2], sys.argv[3])
+    elif cmd == "edit-pdf":
+        cmd_edit_pdf(sys.argv[2], sys.argv[3], sys.argv[4])
     elif cmd == "sample-docx":
         cmd_sample_docx(sys.argv[2])
     elif cmd == "sample-xlsx":

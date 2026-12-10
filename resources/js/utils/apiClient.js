@@ -339,5 +339,25 @@ export async function grayscalePdfServer(file) {
   };
 }
 
+export async function editPdfServer(file, { textEdits = [], annotations = [] }) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('payload', JSON.stringify({ textEdits, annotations }));
+
+  const res = await fetch(`${API_BASE}/api/edit-pdf`, { method: 'POST', body: form });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'No se pudieron guardar las ediciones nativas en el servidor.'));
+  }
+
+  const blob = await res.blob();
+  const totalChanges = textEdits.length + annotations.length;
+  return {
+    blob,
+    filename: `${stripExtension(file.name)}-editado.pdf`,
+    isPdf: true,
+    summary: `${totalChanges} ${totalChanges === 1 ? 'cambio aplicado' : 'cambios aplicados'} con motor nativo PyMuPDF (${textEdits.length} textos editados · ${annotations.length} anotaciones · fuentes y formato preservados)`,
+  };
+}
+
 
 
