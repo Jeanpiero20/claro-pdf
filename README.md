@@ -1,55 +1,40 @@
-# ClaroPDF — Suite completa de 37 herramientas PDF, OCR y Nitro Pro (100% libre y sin marcas de agua)
+# ClaroPDF — Laravel 12 + React/Vite (37 Herramientas PDF, OCR y Nitro Pro)
 
-Aplicación web híbrida estilo **iLovePDF + Nitro PDF Pro** con **37 herramientas funcionales**, **tema claro/oscuro**, **multi-idioma (ES/EN)** y **SEO dinámico por herramienta**.
+Suite completa de **37 herramientas PDF, Office, OCR y Nitro Pro**, **100% libre y sin marcas de agua**, construida completamente sobre **Laravel 12** (`routes/web.php`, `routes/api.php`, `app/Http/Controllers/PdfToolController.php`, Blade + Vite/React).
 
-## Herramientas incluidas
+## Cómo ejecutarlo en tu PC Windows (Laragon / XAMPP / Artisan)
 
-### Ordenar PDF (5)
-- **Unir PDF**, **Dividir PDF**, **Ordenar PDF** (arrastrar, salto directo *Ir a #N*, invertir orden Z→A, insertar páginas de otro PDF), **Rotar PDF**, **Escanea a PDF** (cámara o fotos con filtro B/N).
-
-### Optimizar PDF (3)
-- **Comprimir PDF** (Ghostscript Pro con texto vectorial intacto + modo local), **OCR PDF** (Tesseract 5 en Español e Inglés), **Reparar PDF** (`qpdf` + Ghostscript).
-
-### Convertir PDF (13)
-- **PDF a Word (`.docx`)**, **PDF a PowerPoint (`.pptx`)**, **PDF a Excel (`.xlsx`)** (con OCR automático si viene escaneado), **PDF Imagen a Excel (OCR)**, **PDF a PDF/A** (ISO PDF/A-2b), **PDF a JPG / PNG**, **PDF a Markdown (`.md`)**, **Extraer Texto (`.txt`)**.
-- **Word a PDF**, **PowerPoint a PDF**, **Excel a PDF**, **JPG / PNG a PDF**, **HTML a PDF**.
-
-### Editar y Seguridad PDF (8)
-- **Editar PDF** (edición directa haciendo clic sobre el texto existente, *Buscar y Reemplazar* en todo el PDF, textos nuevos, resaltados y corrector), **Números de página**, **Recortar PDF**.
-- **Firmar PDF** (dibujar, escribir o subir imagen), **Proteger PDF** (AES-256), **Desbloquear PDF**, **Censurar PDF** (tachado permanente), **Comparar PDF** (lado a lado + diff de texto).
-
-### Avanzado / Nitro Pro (8)
-- **Crear PDF desde cero** (documento con texto o cuadernos rayados/cuadriculados/en blanco), **Encabezado y Pie** (6 zonas con `{pagina}`, `{total}`, `{fecha}`), **Numeración Bates** (legal/archivo), **Propiedades y Metadatos** (editar o anonimizar), **Páginas por Hoja (N-up: 2 o 4 en 1)**, **Aplanar PDF (Flatten)**, **Extraer Imágenes del PDF** (calidad original en ZIP) y **Escala de Grises (B/N)**.
-
----
-
-## Cómo ejecutarlo en tu computadora
-
-### Opción 1: Completo (las 37 herramientas con Docker Desktop)
-Requiere [Docker Desktop](https://www.docker.com/products/docker-desktop/). En la carpeta del proyecto ejecuta:
-
-```bash
-docker compose up --build
-```
-
-Luego abre `http://localhost:8080` en tu navegador.
-
-### Opción 2: Modo rápido solo Frontend (herramientas en navegador con Node.js 18+)
-```bash
+### Paso 1 — Instala dependencias (solo la primera vez)
+```powershell
+composer install
+copy .env.example .env
+php artisan key:generate
 npm install
-npm run dev
+npm run build
 ```
 
-Luego abre la URL local que muestre Vite (normalmente `http://localhost:5173`).
+### Paso 2 — Abre la aplicación
+- **Con `composer run serve` (recomendado — ya incluye límite de 64 MB para PDFs):**
+  ```powershell
+  composer run serve
+  ```
+  Abre `http://127.0.0.1:8000` en tu navegador. *(No necesitas crear base de datos ni ejecutar migraciones: `.env.example` ya viene configurado con `SESSION_DRIVER=file` y `CACHE_STORE=file`.)*
+- **Con Laragon / XAMPP:** coloca el proyecto en `C:\laragon\www\claro-pdf` (o apunta Apache a `public/`) y abre `http://claro-pdf.test`. `public/.htaccess` y `public/.user.ini` ya suben el límite de subida a 64 MB automáticamente.
+- **Para desarrollar editando React en vivo:** corre `npm run dev` en una segunda terminal junto a `composer run serve` (o usa `composer run dev`).
 
-### Opción 3: Desarrollo completo (Frontend + Backend FastAPI sin Docker)
-```bash
-# 1. Backend (requiere Python 3.11+, Ghostscript, qpdf, LibreOffice y Tesseract)
-python -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
-backend/.venv/bin/uvicorn main:app --app-dir backend --reload --port 8000
+### Paso 3 (Opcional) — Activar motores Pro en Windows
+Las **~25 herramientas del navegador** (*Editar PDF directo, Ordenar, Unir, Dividir, Firmar, Censurar, Recortar, Bates, Encabezado/Pie, N-up, Metadatos, Aplanar, JPG ↔ PDF, Extraer Texto, Comparar*) funcionan **de inmediato sin instalar nada más**.
 
-# 2. Frontend (en otra terminal)
-npm install
-npm run dev
-```
+Para activar también **Word/Excel/PPT ↔ PDF, Ghostscript Pro, OCR a Excel y Cifrado AES-256** en Windows, tienes 2 opciones:
+1. **Con Docker Desktop (1 comando, todo preinstalado):**
+   ```powershell
+   docker compose up --build
+   ```
+   y abre `http://localhost:8000`.
+2. **Nativo en Windows (sin Docker):** instala [LibreOffice](https://www.libreoffice.org/), [Ghostscript](https://www.ghostscript.com/), [qpdf](https://qpdf.sourceforge.io/), [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) y Python (`pip install -r scripts/requirements.txt`). Si alguno no está en el PATH, indica su ruta en `.env`:
+   ```env
+   CLAROPDF_SOFFICE_BIN="C:\Program Files\LibreOffice\program\soffice.exe"
+   CLAROPDF_GS_BIN="C:\Program Files\gs\gs10.04.0\bin\gswin64c.exe"
+   CLAROPDF_QPDF_BIN="C:\Program Files\qpdf\bin\qpdf.exe"
+   CLAROPDF_TESSERACT_BIN="C:\Program Files\Tesseract-OCR\tesseract.exe"
+   ```
