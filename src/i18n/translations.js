@@ -1,0 +1,125 @@
+export const UI_TEXT = {
+  es: {
+    siteTitle: 'ClaroPDF — 37 Herramientas PDF, OCR y Nitro Pro 100% libres',
+    siteDescription:
+      'Suite completa de 37 herramientas estilo iLovePDF + Nitro Pro: unir, dividir, ordenar, comprimir, OCR a Excel, Bates, encabezado/pie, metadatos, aplanar y más. 100% libre y sin marcas de agua.',
+    allToolsNav: 'Todas',
+    backToTools: 'Todas las herramientas',
+    proConnected: 'Motor Pro conectado',
+    localOnly: '100% libre y local',
+    heroTitle: 'Todas las herramientas que necesitas para trabajar con PDF',
+    heroSubtitle:
+      '37 herramientas estilo iLovePDF + Nitro Pro: convierte Office y escaneos a Excel, ordena, firma, censura, aplica Bates, metadatos y más. 100% libre y sin marcas de agua.',
+    searchPlaceholder: 'Buscar (ej: Bates, Excel, ordenar, OCR)...',
+    openTool: 'Abrir',
+    noResults: 'No encontramos herramientas que coincidan con',
+    showAll: 'Mostrar todas',
+    trust1Title: 'Privacidad por diseño',
+    trust1Desc:
+      'Las herramientas ligeras corren 100% en tu navegador y los motores Pro borran los archivos temporales automáticamente al instante.',
+    trust2Title: '100% libre y sin marcas de agua',
+    trust2Desc:
+      'Sin marcas de agua, sin límites artificiales ni registros obligatorios. Tus documentos salen exactamente como los configuraste.',
+    trust3Title: 'Flujo encadenado',
+    trust3Desc:
+      'Combina herramientas al instante: pasa un PDF de OCR directo a Extraer Texto o de Word a PDF directo a Firmar o Proteger.',
+    footerLeft: '37 herramientas PDF, Office y Nitro Pro 100% libres y sin marcas de agua',
+    footerRight: 'Arquitectura híbrida: navegador local + FastAPI (Ghostscript · LibreOffice · Tesseract · qpdf)',
+    categories: {
+      all: 'Todos',
+      ordenar: 'Ordenar PDF',
+      optimizar: 'Optimizar PDF',
+      convertir: 'Convertir PDF',
+      editar: 'Editar PDF',
+      seguridad: 'Seguridad PDF',
+      nitro: 'Avanzado / Nitro',
+    },
+    tools: {},
+  },
+  en: {
+    siteTitle: 'ClaroPDF — 37 Free PDF, OCR & Nitro Pro Tools',
+    siteDescription:
+      'Complete suite of 37 iLovePDF + Nitro Pro tools: merge, split, reorder, compress, OCR to Excel, Bates numbering, headers/footers, metadata, flatten, and more. 100% free with zero watermarks.',
+    allToolsNav: 'All',
+    backToTools: 'All tools',
+    proConnected: 'Pro Engine Online',
+    localOnly: '100% Free & Local',
+    heroTitle: 'Every tool you need to work with PDFs effortlessly',
+    heroSubtitle:
+      '37 iLovePDF + Nitro Pro tools: convert Office & scans to Excel, reorder, sign, redact, Bates number, edit metadata, flatten, and more. 100% free with zero watermarks.',
+    searchPlaceholder: 'Search (e.g. Bates, Excel, reorder, OCR)...',
+    openTool: 'Open',
+    noResults: 'No tools matched your search for',
+    showAll: 'Show all tools',
+    trust1Title: 'Privacy by design',
+    trust1Desc:
+      'Lightweight tools run 100% inside your browser, and Pro server engines delete temporary files immediately after download.',
+    trust2Title: '100% free & watermark-free',
+    trust2Desc:
+      'No watermarks, no artificial limits, and no sign-up walls. Your documents come out clean and ready to share.',
+    trust3Title: 'Seamless tool chaining',
+    trust3Desc:
+      'Chain workflows in one click: send an OCR output straight to Extract Text, or Word-to-PDF straight into Sign or Protect.',
+    footerLeft: '37 free, watermark-free PDF, Office & Nitro Pro tools',
+    footerRight: 'Hybrid architecture: browser local + FastAPI (Ghostscript · LibreOffice · Tesseract · qpdf)',
+    categories: {
+      all: 'All',
+      ordenar: 'Organize PDF',
+      optimizar: 'Optimize PDF',
+      convertir: 'Convert PDF',
+      editar: 'Edit PDF',
+      seguridad: 'PDF Security',
+      nitro: 'Advanced / Nitro',
+    },
+    tools: {
+      'unir-pdf': { title: 'Merge PDF', shortDesc: 'Combine PDFs in the exact order you want. Fast and easy.', categoryLabel: 'Organize' },
+      'dividir-pdf': { title: 'Split PDF', shortDesc: 'Extract specific pages or split your document into chunks.', categoryLabel: 'Organize' },
+      'comprimir-pdf': { title: 'Compress PDF', shortDesc: 'Reduce PDF size while preserving quality with Ghostscript Pro.', categoryLabel: 'Optimize · Pro' },
+      'pdf-a-word': { title: 'PDF to Word', shortDesc: 'Convert PDF files into editable Word DOCX documents.', categoryLabel: 'Convert · Pro' },
+      'pdf-a-ppt': { title: 'PDF to PowerPoint', shortDesc: 'Turn PDF pages into crisp PowerPoint PPTX slides.', categoryLabel: 'Convert · Pro' },
+      'pdf-a-excel': { title: 'PDF to Excel', shortDesc: 'Extract PDF tables and rows into Excel (.xlsx) sheets.', categoryLabel: 'Convert · Pro' },
+      'ocr-a-excel': { title: 'Scanned PDF to Excel (OCR)', shortDesc: 'Extract data from image-only scanned PDFs into Excel (.xlsx) with OCR.', categoryLabel: 'OCR · Excel' },
+      'word-a-pdf': { title: 'Word to PDF', shortDesc: 'Convert DOC and DOCX documents into faithful PDFs.', categoryLabel: 'Convert · Pro' },
+      'ppt-a-pdf': { title: 'PowerPoint to PDF', shortDesc: 'Convert PPT and PPTX presentations into clean PDFs.', categoryLabel: 'Convert · Pro' },
+      'excel-a-pdf': { title: 'Excel to PDF', shortDesc: 'Convert XLS and XLSX spreadsheets into clean PDFs.', categoryLabel: 'Convert · Pro' },
+      'editar-pdf': { title: 'Edit PDF', shortDesc: 'Add text notes and highlights directly onto PDF pages.', categoryLabel: 'Edit' },
+      'pdf-a-jpg': { title: 'PDF to JPG', shortDesc: 'Export PDF pages into high-resolution JPG or PNG images.', categoryLabel: 'Convert' },
+      'imagen-a-pdf': { title: 'JPG to PDF', shortDesc: 'Convert JPG, PNG, and WebP images to PDF with custom margins.', categoryLabel: 'Convert' },
+      'firmar-pdf': { title: 'Sign PDF', shortDesc: 'Draw, type, or upload your signature and place it on any page.', categoryLabel: 'Security' },
+      'rotar-pdf': { title: 'Rotate PDF', shortDesc: 'Rotate individual pages or entire PDFs 90° left or right.', categoryLabel: 'Organize' },
+      'html-a-pdf': { title: 'HTML to PDF', shortDesc: 'Convert HTML code or .html files with CSS into PDF.', categoryLabel: 'Convert · Pro' },
+      'desbloquear-pdf': { title: 'Unlock PDF', shortDesc: 'Remove password protection from your PDF documents.', categoryLabel: 'Security · Pro' },
+      'proteger-pdf': { title: 'Protect PDF', shortDesc: 'Encrypt PDFs with AES-256 passwords and print control.', categoryLabel: 'Security · Pro' },
+      'organizar-pdf': { title: 'Organize PDF', shortDesc: 'Drag pages, jump to position #N, reverse order, insert or delete.', categoryLabel: 'Organize' },
+      'pdf-a-pdfa': { title: 'PDF to PDF/A', shortDesc: 'Convert to ISO PDF/A-2b archival standard via Ghostscript.', categoryLabel: 'Convert · Pro' },
+      'reparar-pdf': { title: 'Repair PDF', shortDesc: 'Recover damaged PDFs by rebuilding internal document structure.', categoryLabel: 'Optimize · Pro' },
+      'numerar-pdf': { title: 'Page Numbers', shortDesc: 'Add clean header or footer page numbering with live preview.', categoryLabel: 'Edit' },
+      'escanear-pdf': { title: 'Scan to PDF', shortDesc: 'Capture documents with your camera or photos with scan filters.', categoryLabel: 'Organize' },
+      'ocr-pdf': { title: 'OCR PDF', shortDesc: 'Make scanned PDFs searchable and selectable with Tesseract 5.', categoryLabel: 'Optimize · Pro' },
+      'comparar-pdf': { title: 'Compare PDF', shortDesc: 'Inspect two PDF versions side by side with text diff.', categoryLabel: 'Security' },
+      'censurar-pdf': { title: 'Redact PDF', shortDesc: 'Permanently black out sensitive data so it cannot be copied.', categoryLabel: 'Security' },
+      'recortar-pdf': { title: 'Crop PDF', shortDesc: 'Trim unwanted page margins visually on one or all pages.', categoryLabel: 'Edit' },
+      'pdf-a-markdown': { title: 'PDF to Markdown', shortDesc: 'Convert PDF documents into clean structured Markdown (.md).', categoryLabel: 'Convert · Pro' },
+      'pdf-a-texto': { title: 'Extract Text (TXT)', shortDesc: 'Extract selectable text page by page to copy or download .txt.', categoryLabel: 'Convert' },
+      'crear-pdf': { title: 'Create PDF from Scratch', shortDesc: 'Write a new PDF document or create lined, grid, or blank notebooks.', categoryLabel: 'Nitro Pro' },
+      'encabezado-pie': { title: 'Header & Footer', shortDesc: 'Add 6-zone corporate headers & footers with {pagina}, {total}, and {fecha}.', categoryLabel: 'Nitro Pro' },
+      'numeracion-bates': { title: 'Bates Numbering', shortDesc: 'Stamp sequential legal & archival Bates codes (e.g. EXP-2026-00001).', categoryLabel: 'Nitro Pro' },
+      'metadatos-pdf': { title: 'Properties & Metadata', shortDesc: 'Inspect, edit, or strip hidden PDF Title, Author, and Subject fields.', categoryLabel: 'Nitro Pro' },
+      'paginas-por-hoja': { title: 'Pages per Sheet (N-up)', shortDesc: 'Place 2 or 4 PDF pages per A4/Letter sheet for handouts or printing.', categoryLabel: 'Nitro Pro' },
+      'aplanar-pdf': { title: 'Flatten PDF', shortDesc: 'Lock form fields, signatures, and annotations into immutable layers.', categoryLabel: 'Nitro Pro' },
+      'extraer-imagenes': { title: 'Extract Embedded Images', shortDesc: 'Pull every photo and graphic embedded inside a PDF at original quality.', categoryLabel: 'Nitro · Pro' },
+      'escala-grises': { title: 'Convert to Grayscale', shortDesc: 'Turn color PDFs into true print-ready grayscale via Ghostscript.', categoryLabel: 'Nitro · Pro' },
+    },
+  },
+};
+
+export function localizeTool(tool, lang = 'es') {
+  const dict = UI_TEXT[lang]?.tools?.[tool.id];
+  if (!dict) return tool;
+  return {
+    ...tool,
+    title: dict.title,
+    shortDesc: dict.shortDesc,
+    categoryLabel: dict.categoryLabel,
+  };
+}

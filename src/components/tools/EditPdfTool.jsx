@@ -1,0 +1,784 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eraser,
+  Highlighter,
+  Loader2,
+  MousePointerClick,
+  PenLine,
+  Plus,
+  Replace,
+  RotateCcw,
+  Trash2,
+  Type,
+} from 'lucide-react';
+import Dropzone from '../Dropzone';
+import ResultView from '../ResultView';
+import {
+  createSamplePdf,
+  extractEditableTextBlocks,
+  formatBytes,
+  saveEditedPdf,
+  triggerDownload,
+} from '../../utils/pdfEngine';
+
+const COLORS = [
+  { hex: '#18181b', label: 'Negro' },
+  { hex: '#e5322d', label: 'Rojo' },
+  { hex: '#2563eb', label: 'Azul' },
+  { hex: '#15803d', label: 'Verde' },
+];
+
+export default function EditPdfTool({
+  tool,
+  initialFile,
+  onConsumeInitial,
+  onChainToTool,
+  notify,
+}) {
+  const [file, setFile] = useState(null);
+  const [pages, setPages] = useState([]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [loading, setLoading] = useState(false);
+
+  // Modes: 'edit-text' (click existing PDF text) | 'insert' (add new text/highlight) | 'replace' (Find & Replace all)
+  const [mode, setMode] = useState('edit-text');
+
+  // Edits to existing PDF text keyed by block.id
+  const [editsById, setEditsById] = useState({});
+  const [selectedBlockId, setSelectedBlockId] = useState(null);
+
+  // Find & Replace state
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceValue, setReplaceValue] = useState('');
+
+  // New annotations state
+  const [annType, setAnnType] = useState('text'); // 'text' | 'highlight' | 'whiteout'
+  const [newText, setNewText] = useState('Aprobado · Revisado');
+  const [newFontSize, setNewFontSize] = useState(15);
+  const [newColorHex, setNewColorHex] = useState('#e5322d');
+  const [annotations, setAnnotations] = useState([]);
+
+  const [processing, setProcessing] = useState(false);
+  const [result, setResult] = useState(null);
+  const frameRef = useRef(null);
+
+  const loadFile = async (pdfFile) => {
+    if (!pdfFile) return;
+    setLoading(true);
+    setFile(pdfFile);
+    setEditsById({});
+    setSelectedBlockId(null);
+    setAnnotations([]);
+    try {
+      const parsedPages = await extractEditableTextBlocks(pdfFile, { targetWidth: 580 });
+      setPages(parsedPages);
+      setPageIndex(0);
+      const totalBlocks = parsedPages.reduce((s, p) => s + p.blocks.length, 0);
+      if (totalBlocks === 0) {
+        notify(
+          'Este PDF parece escaneado (sin texto seleccionable). Puedes usar OCR PDF primero o añadir texto encima.',
+          'info'
+        );
+      }
+    } catch (err) {
+      notify(`No se pudo cargar el PDF: ${err.message}`, 'error');
+      setFile(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (initialFile) {
+      loadFile(initialFile);
+      onConsumeInitial();
+    }
+  }, [initialFile]);
+
+  const handleLoadSample = async () => {
+    setLoading(true);
+    try {
+      const sample = await createSamplePdf(0);
+      await loadFile(sample);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const allBlocksMap = useMemo(() => {
+    const map = {};
+    for (const p of pages) {
+      for (const b of p.blocks) map[b.id] = b;
+    }
+    return map;
+  }, [pages]);
+
+  const selectedBlock = selectedBlockId ? allBlocksMap[selectedBlockId] : null;
+  const selectedEdit = selectedBlock ? editsById[selectedBlock.id] || selectedBlock : null;
+
+  const updateSelectedEdit = (patch) => {
+    if (!selectedBlock) return;
+    setEditsById((prev) => {
+      const base = prev[selectedBlock.id] || {
+        ...selectedBlock,
+        newFontSize: selectedBlock.fontSize,
+      };
+      const updated = { ...base, ...patch };
+      // If reverted exactly back to original, remove from dirty map
+      if (
+        !updated.deleted &&
+        updated.text === selectedBlock.originalText &&
+        updated.colorHex === '#18181b' &&
+        updated.newFontSize === selectedBlock.fontSize &&
+        updated.isBold === selectedBlock.isBold
+      ) {
+        const copy = { ...prev };
+        delete copy[selectedBlock.id];
+        return copy;
+      }
+      return { ...prev, [selectedBlock.id]: updated };
+    });
+  };
+
+  const handleFindAndReplaceAll = () => {
+    const q = findQuery.trim();
+    if (!q) {
+      notify('Escribe el texto que quieres buscar en el PDF.', 'error');
+      return;
+    }
+    const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    let count = 0;
+    const next = { ...editsById };
+
+    for (const p of pages) {
+      for (const b of p.blocks) {
+        const current = next[b.id] || { ...b, newFontSize: b.fontSize };
+        if (current.deleted) continue;
+        if (regex.test(current.text)) {
+          regex.lastIndex = 0;
+          const replaced = current.text.replace(regex, replaceValue);
+          next[b.id] = {
+            ...current,
+            text: replaced,
+            deleted: replaced.trim() === '',
+          };
+          count++;
+        }
+      }
+    }
+
+    if (count > 0) {
+      setEditsById(next);
+      notify(`Se reemplazó «${q}» en ${count} ${count === 1 ? 'bloque de texto' : 'bloques de texto'}.`);
+    } else {
+      notify(`No se encontró «${q}» en el texto del PDF.`, 'error');
+    }
+  };
+
+  const addAnnotationAt = (x, y) => {
+    const pageNumber = pageIndex + 1;
+    if (annType === 'text') {
+      if (!newText.trim()) {
+        notify('Escribe un texto antes de colocarlo.', 'error');
+        return;
+      }
+      setAnnotations((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          pageNumber,
+          type: 'text',
+          x,
+          y,
+          text: newText.trim(),
+          fontSize: newFontSize,
+          colorHex: newColorHex,
+        },
+      ]);
+    } else {
+      setAnnotations((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          pageNumber,
+          type: annType,
+          x: Math.max(0, x - 0.13),
+          y: Math.max(0, y - 0.02),
+          w: 0.26,
+          h: 0.045,
+          colorHex: annType === 'whiteout' ? '#ffffff' : '#facc15',
+        },
+      ]);
+    }
+  };
+
+  const handlePageClick = (e) => {
+    if (mode !== 'insert' || !frameRef.current) return;
+    const rect = frameRef.current.getBoundingClientRect();
+    const x = Math.min(0.92, Math.max(0.02, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(0.94, Math.max(0.02, (e.clientY - rect.top) / rect.height));
+    addAnnotationAt(x, y);
+  };
+
+  const textEditsList = Object.values(editsById);
+  const totalChanges = textEditsList.length + annotations.length;
+
+  const handleSave = async () => {
+    setProcessing(true);
+    try {
+      const res = await saveEditedPdf(file, {
+        textEdits: textEditsList,
+        annotations,
+      });
+      setResult(res);
+      triggerDownload(res.blob, res.filename);
+    } catch (err) {
+      notify(err.message || 'Error al guardar el PDF editado.', 'error');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  if (result) {
+    return (
+      <ResultView
+        result={result}
+        currentToolId={tool.id}
+        onReset={() => {
+          setResult(null);
+          setFile(null);
+          setPages([]);
+          setEditsById({});
+          setAnnotations([]);
+          setSelectedBlockId(null);
+        }}
+        onChainToTool={onChainToTool}
+      />
+    );
+  }
+
+  if (!file && !loading) {
+    return (
+      <Dropzone
+        tool={tool}
+        onFilesSelected={(files) => loadFile(files[0])}
+        onLoadSample={handleLoadSample}
+        sampleLabel="Cargar PDF de ejemplo para editar texto"
+        loadingSample={loading}
+      />
+    );
+  }
+
+  const currentPage = pages[pageIndex];
+  const currentPageNum = pageIndex + 1;
+  const pageAnns = annotations.filter((a) => a.pageNumber === currentPageNum);
+
+  return (
+    <div className="workspace-layout">
+      <div className="workspace-canvas">
+        <div className="canvas-toolbar">
+          <div className="canvas-meta">
+            <strong>{file?.name}</strong>
+            <span className="mono-chip">
+              {totalChanges} {totalChanges === 1 ? 'cambio' : 'cambios'}
+            </span>
+            {currentPage && (
+              <span className="mono-chip">{currentPage.blocks.length} textos detectados</span>
+            )}
+            {file && <span className="mono-chip">{formatBytes(file.size)}</span>}
+          </div>
+          <div className="canvas-toolbar-btns">
+            {mode === 'insert' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => addAnnotationAt(0.12, 0.14)}
+              >
+                <Plus size={14} /> Insertar rápido
+              </button>
+            )}
+            {totalChanges > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setEditsById({});
+                  setAnnotations([]);
+                  setSelectedBlockId(null);
+                }}
+              >
+                <RotateCcw size={14} /> Deshacer todo
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setFile(null);
+                setPages([]);
+              }}
+            >
+              Cambiar archivo
+            </button>
+          </div>
+        </div>
+
+        {loading || !currentPage ? (
+          <div className="loading-box">
+            <Loader2 size={28} className="spin" />
+            <span>Detectando textos editables del PDF...</span>
+          </div>
+        ) : (
+          <div className="wm-preview-stage">
+            <div
+              ref={frameRef}
+              id="edit-page-preview"
+              className="sig-page-frame"
+              style={{ maxWidth: 580, cursor: mode === 'insert' ? 'crosshair' : 'default' }}
+              onClick={handlePageClick}
+            >
+              <img src={currentPage.thumbnail} alt={`Página ${currentPageNum}`} />
+
+              {/* Clickable existing PDF text overlays */}
+              {currentPage.blocks.map((block, bIdx) => {
+                const edited = editsById[block.id];
+                const isSelected = selectedBlockId === block.id;
+                const isModified = Boolean(edited);
+
+                return (
+                  <button
+                    key={block.id}
+                    id={`pdf-text-block-${bIdx}`}
+                    type="button"
+                    title={
+                      mode === 'edit-text'
+                        ? `Haz clic para editar: «${block.originalText}»`
+                        : block.originalText
+                    }
+                    onClick={(e) => {
+                      if (mode === 'insert') return;
+                      e.stopPropagation();
+                      setMode('edit-text');
+                      setSelectedBlockId(block.id);
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: `${block.left * 100}%`,
+                      top: `${block.top * 100}%`,
+                      minWidth: `${block.width * 100}%`,
+                      height: `${Math.max(block.height * 100, 2.2)}%`,
+                      padding: '0 2px',
+                      margin: 0,
+                      border: isSelected
+                        ? '2px solid #2563eb'
+                        : isModified
+                          ? '1.5px dashed #15803d'
+                          : mode === 'edit-text'
+                            ? '1px dashed rgba(37, 99, 235, 0.35)'
+                            : 'none',
+                      borderRadius: 3,
+                      background: isModified
+                        ? block.bgColor?.hex || '#ffffff'
+                        : isSelected
+                          ? 'rgba(37, 99, 235, 0.12)'
+                          : 'transparent',
+                      color: isModified ? edited.colorHex || '#18181b' : 'transparent',
+                      fontSize: `${Math.max(9, Math.round(((edited?.newFontSize || block.fontSize) * 580) / currentPage.width))}px`,
+                      fontWeight: (edited?.isBold ?? block.isBold) ? 700 : 400,
+                      fontFamily: 'Helvetica, Arial, sans-serif',
+                      textAlign: 'left',
+                      display: 'flex',
+                      alignItems: 'center',
+                      whiteSpace: 'nowrap',
+                      cursor: mode === 'insert' ? 'crosshair' : 'text',
+                      pointerEvents: mode === 'insert' ? 'none' : 'auto',
+                      zIndex: isSelected ? 5 : isModified ? 3 : 2,
+                    }}
+                  >
+                    {isModified ? (edited.deleted ? '' : edited.text) : ''}
+                  </button>
+                );
+              })}
+
+              {/* Custom inserted annotations */}
+              {pageAnns.map((ann) =>
+                ann.type === 'text' ? (
+                  <span
+                    key={ann.id}
+                    style={{
+                      position: 'absolute',
+                      left: `${ann.x * 100}%`,
+                      top: `${ann.y * 100}%`,
+                      color: ann.colorHex,
+                      fontSize: `${Math.max(11, Math.round(ann.fontSize * 0.9))}px`,
+                      fontWeight: 700,
+                      whiteSpace: 'nowrap',
+                      pointerEvents: 'none',
+                      zIndex: 6,
+                    }}
+                  >
+                    {ann.text}
+                  </span>
+                ) : (
+                  <div
+                    key={ann.id}
+                    style={{
+                      position: 'absolute',
+                      left: `${ann.x * 100}%`,
+                      top: `${ann.y * 100}%`,
+                      width: `${ann.w * 100}%`,
+                      height: `${ann.h * 100}%`,
+                      background: ann.type === 'whiteout' ? '#ffffff' : ann.colorHex,
+                      opacity: ann.type === 'highlight' ? 0.34 : 1,
+                      border: ann.type === 'whiteout' ? '1px dashed #cbd5e1' : 'none',
+                      pointerEvents: 'none',
+                      zIndex: 6,
+                    }}
+                  />
+                )
+              )}
+            </div>
+
+            <span className="field-helper">
+              {mode === 'edit-text'
+                ? 'Haz clic sobre cualquier línea resaltada del PDF para modificar o borrar su texto directamente.'
+                : mode === 'insert'
+                  ? 'Haz clic en cualquier zona del documento para añadir nuevo texto, resaltado o corrector blanco.'
+                  : 'Usa Buscar y Reemplazar a la derecha para cambiar palabras en todo el documento de una vez.'}
+            </span>
+
+            {pages.length > 1 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={pageIndex === 0}
+                  onClick={() => {
+                    setPageIndex((i) => Math.max(0, i - 1));
+                    setSelectedBlockId(null);
+                  }}
+                >
+                  <ChevronLeft size={15} /> Anterior
+                </button>
+                <span className="mono-chip">
+                  Página {currentPageNum} / {pages.length}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={pageIndex === pages.length - 1}
+                  onClick={() => {
+                    setPageIndex((i) => Math.min(pages.length - 1, i + 1));
+                    setSelectedBlockId(null);
+                  }}
+                >
+                  Siguiente <ChevronRight size={15} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <aside className="workspace-sidebar">
+        <div className="sidebar-body">
+          <h2 className="sidebar-title">Editor Directo de PDF</h2>
+
+          <div className="segmented">
+            <button
+              id="edit-tab-direct"
+              type="button"
+              className={`segmented-btn ${mode === 'edit-text' ? 'active' : ''}`}
+              onClick={() => setMode('edit-text')}
+            >
+              Editar texto
+            </button>
+            <button
+              id="edit-tab-replace"
+              type="button"
+              className={`segmented-btn ${mode === 'replace' ? 'active' : ''}`}
+              onClick={() => setMode('replace')}
+            >
+              Reemplazar
+            </button>
+            <button
+              id="edit-tab-insert"
+              type="button"
+              className={`segmented-btn ${mode === 'insert' ? 'active' : ''}`}
+              onClick={() => setMode('insert')}
+            >
+              Añadir
+            </button>
+          </div>
+
+          {mode === 'edit-text' && (
+            <>
+              {selectedEdit ? (
+                <div className="field-group" style={{ gap: 12 }}>
+                  <div className="field-label">
+                    <span>Texto seleccionado (Pág. {selectedBlock.pageNumber})</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 6px' }}
+                      onClick={() => {
+                        setEditsById((prev) => {
+                          const copy = { ...prev };
+                          delete copy[selectedBlock.id];
+                          return copy;
+                        });
+                      }}
+                    >
+                      Restaurar
+                    </button>
+                  </div>
+
+                  <textarea
+                    id="inline-text-editor-input"
+                    className="text-input"
+                    rows={3}
+                    value={selectedEdit.deleted ? '' : selectedEdit.text}
+                    placeholder="(Texto borrado)"
+                    onChange={(e) =>
+                      updateSelectedEdit({
+                        text: e.target.value,
+                        deleted: e.target.value.trim() === '',
+                      })
+                    }
+                  />
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, alignItems: 'center' }}>
+                    <label className="field-label" style={{ gap: 8 }}>
+                      <span>Tamaño</span>
+                      <input
+                        type="number"
+                        min={6}
+                        max={48}
+                        className="text-input"
+                        style={{ width: 74, padding: '6px 8px' }}
+                        value={Math.round(selectedEdit.newFontSize || selectedEdit.fontSize)}
+                        onChange={(e) =>
+                          updateSelectedEdit({
+                            newFontSize: Math.max(6, parseInt(e.target.value, 10) || 12),
+                          })
+                        }
+                      />
+                    </label>
+
+                    <label className="checkbox-row" style={{ padding: '6px 10px' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedEdit.isBold)}
+                        onChange={(e) => updateSelectedEdit({ isBold: e.target.checked })}
+                      />
+                      <span>Negrita</span>
+                    </label>
+                  </div>
+
+                  <div className="swatch-row">
+                    {COLORS.map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        className={`swatch-btn ${(selectedEdit.colorHex || '#18181b') === c.hex ? 'active' : ''}`}
+                        title={c.label}
+                        onClick={() => updateSelectedEdit({ colorHex: c.hex })}
+                      >
+                        <span className="swatch-dot" style={{ backgroundColor: c.hex }} />
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    id="delete-selected-text-btn"
+                    type="button"
+                    className="btn btn-secondary btn-sm btn-full"
+                    onClick={() => updateSelectedEdit({ text: '', deleted: true })}
+                  >
+                    <Eraser size={14} /> Borrar este texto del PDF
+                  </button>
+                </div>
+              ) : (
+                <div className="info-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                    <MousePointerClick size={15} />
+                    Haz clic sobre cualquier texto
+                  </div>
+                  <span>
+                    Selecciona una línea en el documento de la izquierda para cambiar palabras,
+                    fechas, montos o eliminarla por completo.
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+
+          {mode === 'replace' && (
+            <div className="field-group" style={{ gap: 10 }}>
+              <label className="field-label" htmlFor="find-text-input">Buscar texto</label>
+              <input
+                id="find-text-input"
+                type="text"
+                className="text-input"
+                placeholder="Ej: Q4 o Producto"
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+              />
+
+              <label className="field-label" htmlFor="replace-text-input">Reemplazar por</label>
+              <input
+                id="replace-text-input"
+                type="text"
+                className="text-input"
+                placeholder="Ej: 2027 (vacío para borrar)"
+                value={replaceValue}
+                onChange={(e) => setReplaceValue(e.target.value)}
+              />
+
+              <button
+                id="run-find-replace-btn"
+                type="button"
+                className="btn btn-secondary btn-full"
+                onClick={handleFindAndReplaceAll}
+              >
+                <Replace size={15} /> Reemplazar en todo el PDF
+              </button>
+            </div>
+          )}
+
+          {mode === 'insert' && (
+            <div className="field-group" style={{ gap: 10 }}>
+              <div className="segmented">
+                <button type="button" className={`segmented-btn ${annType === 'text' ? 'active' : ''}`} onClick={() => setAnnType('text')}>
+                  <Type size={13} /> Texto
+                </button>
+                <button type="button" className={`segmented-btn ${annType === 'highlight' ? 'active' : ''}`} onClick={() => setAnnType('highlight')}>
+                  <Highlighter size={13} /> Resaltar
+                </button>
+                <button type="button" className={`segmented-btn ${annType === 'whiteout' ? 'active' : ''}`} onClick={() => setAnnType('whiteout')}>
+                  <Eraser size={13} /> Borrar
+                </button>
+              </div>
+
+              {annType === 'text' && (
+                <>
+                  <input
+                    id="edit-text-input"
+                    type="text"
+                    className="text-input"
+                    value={newText}
+                    onChange={(e) => setNewText(e.target.value)}
+                  />
+                  <div className="field-group">
+                    <label className="field-label">
+                      <span>Tamaño</span>
+                      <span className="mono-chip">{newFontSize} pt</span>
+                    </label>
+                    <input type="range" className="range-input" min={10} max={34} value={newFontSize} onChange={(e) => setNewFontSize(parseInt(e.target.value, 10))} />
+                  </div>
+                  <div className="swatch-row">
+                    {COLORS.map((c) => (
+                      <button key={c.hex} type="button" className={`swatch-btn ${newColorHex === c.hex ? 'active' : ''}`} onClick={() => setNewColorHex(c.hex)}>
+                        <span className="swatch-dot" style={{ backgroundColor: c.hex }} />
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {totalChanges > 0 && (
+            <div className="field-group">
+              <span className="field-label">Cambios listos ({totalChanges})</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 150, overflowY: 'auto' }}>
+                {textEditsList.map((ed) => (
+                  <div
+                    key={ed.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '5px 9px',
+                      borderRadius: 7,
+                      background: 'var(--bg-page)',
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: 12,
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      Pág.{ed.pageNumber}: {ed.deleted ? '(Borrado)' : ed.text}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      onClick={() =>
+                        setEditsById((prev) => {
+                          const copy = { ...prev };
+                          delete copy[ed.id];
+                          return copy;
+                        })
+                      }
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+                {annotations.map((ann) => (
+                  <div
+                    key={ann.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '5px 9px',
+                      borderRadius: 7,
+                      background: 'var(--bg-page)',
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: 12,
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      + Pág.{ann.pageNumber}: {ann.type === 'text' ? ann.text : ann.type}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      onClick={() => setAnnotations((prev) => prev.filter((x) => x.id !== ann.id))}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="sidebar-footer">
+          <button
+            id="run-edit-btn"
+            type="button"
+            className="btn btn-primary btn-lg btn-full"
+            disabled={processing || totalChanges === 0}
+            onClick={handleSave}
+          >
+            {processing ? (
+              <>
+                <Loader2 size={18} className="spin" /> Guardando PDF...
+              </>
+            ) : (
+              <>
+                <PenLine size={18} /> Guardar PDF editado ({totalChanges})
+              </>
+            )}
+          </button>
+        </div>
+      </aside>
+    </div>
+  );
+}
