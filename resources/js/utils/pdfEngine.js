@@ -1960,6 +1960,15 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
       }
     }
 
+    // Detect dominant right text margin of multi-word body lines to preserve justification
+    const bodyRightEdges = grouped
+      .filter((g) => g.str.trim().split(/\s+/).length >= 5 && g.pdfW >= baseVp.width * 0.52)
+      .map((g) => g.pdfX + g.pdfW)
+      .sort((a, b) => a - b);
+    const pageRightMargin = bodyRightEdges.length
+      ? bodyRightEdges[Math.min(bodyRightEdges.length - 1, Math.floor(bodyRightEdges.length * 0.9))]
+      : null;
+
     const blocks = grouped.map((b, idx) => {
       // Compute neighbor clamps in PDF user space so editing never clips adjacent lines/spans
       let maxTopPdf = null;
@@ -2007,6 +2016,15 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
       const bgColor = sampleBgColor(ctx, canvas.width, canvas.height, left, top, width, height);
       const colorHex = sampleInkColor(ctx, canvas.width, canvas.height, left, top, width, height, bgColor);
 
+      const wordCount = b.str.trim().split(/\s+/).length;
+      const isJustified = Boolean(
+        pageRightMargin !== null &&
+          maxRightPdf === null &&
+          wordCount >= 5 &&
+          b.pdfW >= baseVp.width * 0.52 &&
+          Math.abs(b.pdfX + b.pdfW - pageRightMargin) <= 9
+      );
+
       return {
         id: `p${pageNum}-b${idx}`,
         pageNumber: pageNum,
@@ -2029,6 +2047,7 @@ export async function extractEditableTextBlocks(file, { targetWidth = 580 } = {}
         fontFamily: b.fontFamily,
         isBold: b.isBold,
         isItalic: b.isItalic,
+        isJustified,
         left,
         top,
         width,
@@ -2174,13 +2193,42 @@ export async function saveEditedPdf(file, { textEdits = [], annotations = [] }) 
       }
     }
 
-    page.drawText(edit.text, {
-      x: edit.pdfX,
-      y: edit.pdfY,
-      size,
-      font: chosenFont,
-      color: hexToRgb(edit.colorHex),
-    });
+    const colorRgb = hexToRgb(edit.colorHex);
+    const words = edit.text.trim().split(/\s+/);
+    let drewJustified = false;
+    if (edit.isJustified && words.length >= 4 && edit.pdfW > 40) {
+      try {
+        const wordsW = words.reduce((s, w) => s + chosenFont.widthOfTextAtSize(w, size), 0);
+        const natSpace = Math.max(1, chosenFont.widthOfTextAtSize(' ', size));
+        const gap = (edit.pdfW - wordsW) / (words.length - 1);
+        if (gap >= natSpace * 0.7 && gap <= natSpace * 4.5) {
+          let cursorX = edit.pdfX;
+          for (const w of words) {
+            page.drawText(w, {
+              x: cursorX,
+              y: edit.pdfY,
+              size,
+              font: chosenFont,
+              color: colorRgb,
+            });
+            cursorX += chosenFont.widthOfTextAtSize(w, size) + gap;
+          }
+          drewJustified = true;
+        }
+      } catch {
+        // fall back to single drawText
+      }
+    }
+
+    if (!drewJustified) {
+      page.drawText(edit.text, {
+        x: edit.pdfX,
+        y: edit.pdfY,
+        size,
+        font: chosenFont,
+        color: colorRgb,
+      });
+    }
   }
 
   const fontBold = await getFont('sans', true, false);

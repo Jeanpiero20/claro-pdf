@@ -500,13 +500,34 @@ def cmd_edit_pdf(in_path, out_path, payload_path):
                     if new_w > avail_w:
                         size = size * max(0.78, avail_w / new_w)
 
-            page.insert_text(
-                pymupdf.Point(vp_x, vp_y),
-                new_text,
-                fontsize=size,
-                fontname=font_alias,
-                color=_hex_to_rgb01(ed.get("colorHex", "#000000")),
-            )
+            color_rgb = _hex_to_rgb01(ed.get("colorHex", "#000000"))
+            words = new_text.strip().split()
+            drew_justified = False
+            if bool(ed.get("isJustified")) and len(words) >= 4 and pdf_w > 40:
+                words_w = sum(font_obj.text_length(w, fontsize=size) for w in words)
+                nat_space = max(1.0, font_obj.text_length(" ", fontsize=size))
+                gap = (pdf_w - words_w) / (len(words) - 1)
+                if nat_space * 0.7 <= gap <= nat_space * 4.5:
+                    cursor_x = vp_x
+                    for w in words:
+                        page.insert_text(
+                            pymupdf.Point(cursor_x, vp_y),
+                            w,
+                            fontsize=size,
+                            fontname=font_alias,
+                            color=color_rgb,
+                        )
+                        cursor_x += font_obj.text_length(w, fontsize=size) + gap
+                    drew_justified = True
+
+            if not drew_justified:
+                page.insert_text(
+                    pymupdf.Point(vp_x, vp_y),
+                    new_text,
+                    fontsize=size,
+                    fontname=font_alias,
+                    color=color_rgb,
+                )
 
         # Pass 3: apply inserted annotations (new text, highlights, whiteout)
         for ann in anns_by_page.get(page_num, []):

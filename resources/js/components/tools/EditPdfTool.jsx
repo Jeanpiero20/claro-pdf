@@ -179,7 +179,8 @@ export default function EditPdfTool({
         updated.colorHex === (block.originalColorHex || '#000000') &&
         Math.abs((updated.newFontSize ?? block.fontSize) - block.fontSize) < 0.05 &&
         Boolean(updated.isBold) === Boolean(block.isBold) &&
-        Boolean(updated.isItalic) === Boolean(block.isItalic)
+        Boolean(updated.isItalic) === Boolean(block.isItalic) &&
+        Boolean(updated.isJustified) === Boolean(block.isJustified)
       ) {
         const copy = { ...prev };
         delete copy[block.id];
@@ -541,6 +542,14 @@ export default function EditPdfTool({
                     );
                   }
 
+                  const displayWords =
+                    isModified && !edited.deleted ? edited.text.trim().split(/\s+/).filter(Boolean) : [];
+                  const useJustifiedPreview =
+                    isModified &&
+                    !edited.deleted &&
+                    Boolean(edited.isJustified ?? block.isJustified) &&
+                    displayWords.length >= 4;
+
                   return (
                     <div
                       key={block.id}
@@ -575,12 +584,19 @@ export default function EditPdfTool({
                         fontStyle: (edited?.isItalic ?? block.isItalic) ? 'italic' : 'normal',
                         fontFamily: cssFontFamily,
                         lineHeight: 1,
+                        justifyContent: useJustifiedPreview ? 'space-between' : 'flex-start',
                         pointerEvents: mode === 'insert' ? 'none' : 'auto',
                         overflow: isModified ? 'visible' : 'hidden',
                         zIndex: isModified ? 5 : 2,
                       }}
                     >
-                      {isModified ? (edited.deleted ? '' : edited.text) : ''}
+                      {isModified
+                        ? edited.deleted
+                          ? ''
+                          : useJustifiedPreview
+                            ? displayWords.map((w, wi) => <span key={wi}>{w}</span>)
+                            : edited.text
+                        : ''}
                     </div>
                   );
                 })}
@@ -747,8 +763,8 @@ export default function EditPdfTool({
                     )}
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 6, alignItems: 'center' }}>
-                    <label className="field-label" style={{ gap: 6 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <label className="field-label" style={{ gap: 6, marginRight: 4 }}>
                       <span>Tamaño</span>
                       <input
                         type="number"
@@ -783,6 +799,15 @@ export default function EditPdfTool({
                         onChange={(e) => updateSelectedEdit({ isItalic: e.target.checked })}
                       />
                       <span>Cursiva</span>
+                    </label>
+
+                    <label className="checkbox-row" style={{ padding: '6px 8px' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedEdit.isJustified)}
+                        onChange={(e) => updateSelectedEdit({ isJustified: e.target.checked })}
+                      />
+                      <span>Justificado</span>
                     </label>
                   </div>
 
